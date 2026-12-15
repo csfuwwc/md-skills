@@ -1,0 +1,159 @@
+#!/usr/bin/env python3
+"""Read-only CMM client. Python 3.9+, standard library only."""
+import argparse
+import datetime as dt
+import hashlib
+import http.client
+import json
+import subprocess
+import sys
+import urllib.error
+import urllib.request
+
+GATEWAY = "http://api-ai.modianinc.com:8080/CMM/agent/"
+MAX_BYTES = 32 * 1024 * 1024
+
+
+class ClientError(Exception):
+    pass
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+def current_user():
+    try:
+        result = subprocess.run(
+            ["lark-cli", "contact", "+get-user", "--as", "user", "--format", "json"],
+            capture_output=True, check=True, timeout=25,
+        )
+        data = json.loads(result.stdout)
+        if data.get("ok", data.get("code") == 0) is not True or data.get("identity", "user") != "user":
+            raise ValueError
+        user = data["data"]["user"]
+        uid = user["open_id"].strip()
+        union = user["union_id"].strip()
+        if not uid.startswith("ou_") or not union or not user["tenant_key"].strip():
+            raise ValueError
+    except FileNotFoundError:
+        raise ClientError("未找到 lark-cli，请先安装公司使用的飞书 CLI。") from None
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError, AttributeError, KeyError):
+        raise ClientError("无法读取当前用户，请检查公司飞书登录和个人资料读取权限。") from None
+    return {"open_id": uid, "union_hash": hashlib.sha256(union.encode()).hexdigest()}
+
+
+def post(action, body):
+    if action not in {"query", "shops", "status"}:
+        raise ClientError("不支持该操作")
+    request = urllib.request.Request(
+        GATEWAY + action, json.dumps(body).encode(),
+        {"Content-Type": "application/json", "Accept": "application/json"},
+    )
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+    try:
+        with opener.open(request, timeout=110) as response:
+            raw = response.read(MAX_BYTES + 1)
+            if len(raw) > MAX_BYTES:
+                raise ClientError("结果过大，请缩小查询范围。")
+            data = json.loads(raw)
+            if not isinstance(data, dict) or "error" in data:
+                raise ClientError("网关响应异常")
+            return data
+    except urllib.error.HTTPError as exc:
+        hints = {400: "请核对查询参数、日期和商品 ID", 401: "请先登录公司飞书",
+                 403: "请检查飞书身份与 CMM 启用状态", 404: "请检查公司 VPN 和服务是否上线",
+                 422: "请用 shops 核对已配置的店铺", 429: "有其他查询正在执行，请稍后再试",
+                 503: "飞书权限校验或数据服务不可用，请联系管理员"}
+        raise ClientError(f"HTTP {exc.code} {hints.get(exc.code, '网关请求失败')}") from None
+    except (OSError, ValueError, http.client.HTTPException):
+        raise ClientError("网关连接或响应异常，请核对公司 VPN。未自动重试。") from None
+
+
+def parse_args(argv):
+    root = argparse.ArgumentParser(description="蝉妈妈店铺销售与商品查询")
+    commands = root.add_subparsers(dest="action", required=True)
+    commands.add_parser("doctor", help="仅检查本机飞书用户身份")
+    commands.add_parser("status", help="核对权限，首次使用自动登记")
+    commands.add_parser("shops", help="列出已配置的店铺")
+    for mode in ("sales", "new", "product"):
+        parser = commands.add_parser(mode)
+        parser.add_argument("--shop", action="append", required=True, help="已配置的店铺名称或 key，可重复")
+        if mode == "new":
+            parser.add_argument("--month", required=True, help="YYYY-MM")
+            parser.add_argument("--through", help="月内截止日期 YYYY-MM-DD")
+        else:
+            parser.add_argument("--start", required=True)
+            parser.add_argument("--end", required=True)
+            if mode == "product":
+                parser.add_argument("--id", required=True, help="抖音或蝉妈妈商品 ID")
+            else:
+                parser.add_argument("--details", action="store_true")
+    return root.parse_args(argv)
+
+
+def build_query(args):
+    shops = list(dict.fromkeys(s.strip() for s in args.shop))
+    if not all(shops):
+        raise ClientError("请指定店铺")
+    query = {"mode": args.action, "shops": shops}
+    today = dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).date()
+    try:
+        if args.action == "new":
+            start = dt.date.fromisoformat(args.month + "-01")
+            end = dt.date.fromisoformat(args.through) if args.through else start
+            if start.day != 1 or start.isoformat()[:7] != args.month or end.replace(day=1) != start:
+                raise ValueError
+            query["month"] = args.month
+            if args.through:
+                query["monthThrough"] = end.isoformat()
+        else:
+            start = dt.date.fromisoformat(args.start)
+            end = dt.date.fromisoformat(args.end)
+            query.update(start=start.isoformat(), end=end.isoformat())
+        if not 0 <= (end - start).days <= 30 or end > today:
+            raise ValueError
+    except ValueError:
+        raise ClientError("请用北京时间指定有效日期，最多 31 天，截止日不可晚于今天，上新截止日须在当月。") from None
+    if args.action == "product":
+        value = args.id.strip()
+        if not value or len(value) > 150 or "/" in value or any(c.isspace() for c in value):
+            raise ClientError("请提供准确的商品 ID")
+        query["productId"] = value
+    elif args.action == "sales":
+        query["details"] = args.details
+    return query
+
+
+def run(argv):
+    args = parse_args(argv)
+    query = build_query(args) if hasattr(args, "shop") else None
+    identity = current_user()
+    if args.action == "doctor":
+        return {"feishuUserReady": True}, 0
+    if query is None:
+        result = post(args.action, identity)
+        if (args.action == "status" and result.get("authorized") is not True) or (
+                args.action == "shops" and not isinstance(result.get("shops"), list)):
+            raise ClientError("无法确认权限或店铺列表")
+        return result, 0
+    result = post("query", dict(identity, query=query))
+    if (result.get("source") != "live" or not isinstance(result.get("rows"), list)
+            or not isinstance(result.get("requested"), int) or result["requested"] < 1
+            or not isinstance(result.get("completed"), int)):
+        raise ClientError("未收到有效的蝉妈妈查询结果")
+    partial = (bool(result.get("failures")) or result["completed"] != result["requested"]
+               or bool(result.get("undated")) or any(row.get("partial") for row in result["rows"]))
+    result.update(incomplete=partial, filters=query)
+    return result, 2 if partial else 0
+
+
+if __name__ == "__main__":
+    try:
+        output, code = run(sys.argv[1:])
+        print(json.dumps(output, ensure_ascii=False))
+        sys.exit(code)
+    except ClientError as exc:
+        print(json.dumps({"error": str(exc)}, ensure_ascii=False), file=sys.stderr)
+        sys.exit(1)
