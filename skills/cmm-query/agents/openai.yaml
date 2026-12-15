@@ -1,4 +1,4 @@
 interface:
   display_name: "蝉妈妈查询"
-  short_description: "通过飞书登录查询抖音店铺销售、商品明细、月度上新和指定商品分店表现"
+  short_description: "通过飞书登录查询已配置店铺的销售、商品明细、月度上新和分店表现，不支持新增店铺"
   default_prompt: "使用 $cmm-query 查询已配置的抖音店铺销售情况。"

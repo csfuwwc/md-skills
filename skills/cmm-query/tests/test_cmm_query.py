@@ -8,6 +8,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import cmm_query as cli
 
 
+DIRECTORY = {"shops": [{"key": "a", "name": "Alpha"}, {"key": "b", "name": "Beta"}]}
+
+
 class QueryTests(unittest.TestCase):
     def test_identity(self):
         with patch.object(cli.subprocess, "run") as run:
@@ -38,25 +41,54 @@ class QueryTests(unittest.TestCase):
             ("new", ["--month", "2025-01", "--through", "2025-01-12"], "monthThrough", "2025-01-12"),
             ("product", period + ["--id", "00012345678901234567890"], "productId", "00012345678901234567890")
         ]:
-            post.return_value = {"source": "live", "rows": [], "completed": 1, "requested": 1}
-            result, code = cli.run([action, "--shop", "A", "--shop", "B"] + args)
+            post.side_effect = [DIRECTORY, {"source": "live", "rows": [], "completed": 1, "requested": 1}]
+            post.reset_mock()
+            result, code = cli.run([action, "--shop", "alpha", "--shop", "b", "--shop", "a"] + args)
+            self.assertEqual([call.args[0] for call in post.call_args_list], ["shops", "query"])
+            self.assertEqual(post.call_args.args[1]["query"]["shops"], ["a", "b"])
             self.assertEqual(code, 0)
             self.assertEqual(post.call_args.args[0], "query")
             self.assertEqual(result["filters"][field], expected)
-            self.assertEqual(result["filters"]["shops"], ["A", "B"])
+            self.assertEqual(result["filters"]["shops"], ["a", "b"])
 
     @patch.object(cli, "post")
     @patch.object(cli, "current_user", return_value={})
     def test_incomplete(self, current, post):
-        args = ["new", "--shop", "A", "--month", "2025-01"]
+        args = ["new", "--shop", "Alpha", "--month", "2025-01"]
         for patch_data in [{"completed": 0}, {"undated": 2}, {"rows": [{"partial": True}]}]:
-            post.return_value = {"source": "live", "rows": [], "completed": 1, "requested": 1, **patch_data}
+            post.side_effect = [DIRECTORY, {"source": "live", "rows": [], "completed": 1, "requested": 1, **patch_data}]
             output, code = cli.run(args)
             self.assertTrue(output["incomplete"])
             self.assertEqual(code, 2)
-        post.return_value = {"source": "demo"}
+        post.side_effect = [DIRECTORY, {"source": "demo"}]
         with self.assertRaises(cli.ClientError):
             cli.run(args)
+
+    @patch.object(cli, "post", return_value=DIRECTORY)
+    @patch.object(cli, "current_user", return_value={})
+    def test_unknown_shop_blocks_whole_batch(self, current, post):
+        period = ["--start", "2025-01-01", "--end", "2025-01-02"]
+        for mode, args in [("sales", period + ["--details"]), ("new", ["--month", "2025-01"]),
+                           ("product", period + ["--id", "0123"])]:
+            for unknown in ("other", "123456", "Alph", "*"):
+                with self.subTest(mode=mode, shop=unknown):
+                    post.reset_mock()
+                    with self.assertRaisesRegex(cli.ClientError, "仅支持已配置"):
+                        cli.run([mode, "--shop", "Alpha", "--shop", unknown] + args)
+                    post.assert_called_once_with("shops", {})
+
+    @patch.object(cli, "post")
+    @patch.object(cli, "current_user", return_value={})
+    def test_no_fallback_on_bad_or_changed_directory(self, current, post):
+        for directory in [{}, {"shops": []}, {"shops": None}, {"shops": [None]},
+                          {"shops": [{"key": "a"}]}, {"shops": [{"name": "Alpha", "key": "a"},
+                                                                 {"name": "Alpha", "key": "b"}]},
+                          {"shops": [{"key": "b", "name": "Beta"}]}]:
+            post.reset_mock()
+            post.return_value = directory
+            with self.assertRaises(cli.ClientError):
+                cli.run(["new", "--shop", "Alpha", "--month", "2025-01"])
+            post.assert_called_once_with("shops", {})
 
     @patch.object(cli, "post")
     def test_no_invalid_request(self, post):

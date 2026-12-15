@@ -79,7 +79,7 @@ def parse_args(argv):
     commands.add_parser("shops", help="列出已配置的店铺")
     for mode in ("sales", "new", "product"):
         parser = commands.add_parser(mode)
-        parser.add_argument("--shop", action="append", required=True, help="已配置的店铺名称或 key，可重复")
+        parser.add_argument("--shop", action="append", required=True, help="仅限 shops 返回的完整店名或 key，可重复指定，不能新增")
         if mode == "new":
             parser.add_argument("--month", required=True, help="YYYY-MM")
             parser.add_argument("--through", help="月内截止日期 YYYY-MM-DD")
@@ -126,6 +126,25 @@ def build_query(args):
     return query
 
 
+def configured_keys(requested, directory):
+    """Resolve every shop from the current directory before sending any query."""
+    shops = directory.get("shops")
+    if not isinstance(shops, list) or not shops:
+        raise ClientError("没有可用的店铺名单，已停止查询。")
+    for shop in shops:
+        if not isinstance(shop, dict) or any(
+                not isinstance(shop.get(k), str) or not shop[k].strip() for k in ("name", "key")):
+            raise ClientError("店铺名单格式异常，已停止查询。")
+    keys = []
+    for value in requested:
+        matches = [s["key"] for s in shops if s["key"] == value or s["name"].lower() == value.lower()]
+        if len(matches) != 1:
+            raise ClientError("仅支持已配置的店铺，不能新增店铺。请用 shops 核对完整店名或 key，整批未查询。")
+        if matches[0] not in keys:
+            keys.append(matches[0])
+    return keys
+
+
 def run(argv):
     args = parse_args(argv)
     query = build_query(args) if hasattr(args, "shop") else None
@@ -138,6 +157,7 @@ def run(argv):
                 args.action == "shops" and not isinstance(result.get("shops"), list)):
             raise ClientError("无法确认权限或店铺列表")
         return result, 0
+    query["shops"] = configured_keys(query["shops"], post("shops", identity))
     result = post("query", dict(identity, query=query))
     if (result.get("source") != "live" or not isinstance(result.get("rows"), list)
             or not isinstance(result.get("requested"), int) or result["requested"] < 1

@@ -10,7 +10,7 @@ Agent Skills 合集，支持 Cursor / Claude Code 及所有兼容 [Agent Skills 
 | [hot-topics](skills/hot-topics/) | 拉微博热搜和 B 站热门榜,喂选题 |
 | [douyin-scraper](skills/douyin-scraper/) | 抓取抖音单条及主页作品，核验封面来源、作者与互动数据 |
 | [tikhub-query](skills/tikhub-query/) | 走公司内部计费网关查 TikTok 视频详情 |
-| [cmm-query](skills/cmm-query/) | 通过飞书登录查询抖音店铺销售、商品明细、月度上新和指定商品分店表现 |
+| [cmm-query](skills/cmm-query/) | 通过飞书登录查询已配置店铺的销售、商品明细、月度上新和分店表现，不支持新增店铺 |
 | [video-download](skills/video-download/) | 通用社媒视频下载(抖音/小红书/B站/TikTok/YouTube 等) |
 | [slider-captcha](skills/slider-captcha/) | 自己账号登录遇到滑块拼图时，算出拖动距离并自动拖过去 |
 | [wechat-scraper](skills/wechat-scraper/) | 静态优先，网关和浏览器兜底抓取公众号正文与历史文章 |
@@ -80,6 +80,8 @@ npx skills add https://github.com/csfuwwc/md-skills --skill cmm-query
 ```
 
 安装后可直接对 Agent 说「用 cmm-query 检查我的飞书授权，并列出可查询的店铺」。首次校验通过后自动登记，无需查询销售数据。
+
+**仅可查询已有店铺，不支持新增店铺。** 每次查询都会核对最新名单。只要有一家店铺不在名单内，整批停止。
 
 支持店铺销售汇总、商品明细、月度上新和指定商品在已配置店铺中的销售表现。上新按蝉妈妈首次发现日期统计。详见 [使用说明](skills/cmm-query/SKILL.md)。
 
