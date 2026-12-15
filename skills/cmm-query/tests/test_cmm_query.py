@@ -8,7 +8,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import cmm_query as cli
 
 
-DIRECTORY = {"shops": [{"key": "a", "name": "Alpha"}, {"key": "b", "name": "Beta"}]}
+DIRECTORY = {"scope": "existing_seats", "shops": [{"key": "a", "name": "Alpha"}, {"key": "b", "name": "Beta"}]}
 
 
 class QueryTests(unittest.TestCase):
@@ -31,7 +31,7 @@ class QueryTests(unittest.TestCase):
     def test_commands(self, current, post):
         cli.run(["doctor"])
         post.assert_not_called()
-        for action, result in [("status", {"authorized": True}), ("shops", {"shops": []})]:
+        for action, result in [("status", {"authorized": True}), ("shops", DIRECTORY)]:
             post.return_value = result
             self.assertEqual(cli.run([action]), (result, 0))
             post.assert_called_with(action, {})
@@ -85,9 +85,18 @@ class QueryTests(unittest.TestCase):
                                                                  {"name": "Alpha", "key": "b"}]},
                           {"shops": [{"key": "b", "name": "Beta"}]}]:
             post.reset_mock()
-            post.return_value = directory
+            post.return_value = {"scope": "existing_seats", **directory}
             with self.assertRaises(cli.ClientError):
                 cli.run(["new", "--shop", "Alpha", "--month", "2025-01"])
+            post.assert_called_once_with("shops", {})
+
+    @patch.object(cli, "post", return_value={"shops": DIRECTORY["shops"]})
+    @patch.object(cli, "current_user", return_value={})
+    def test_old_gateway_cannot_authorize_first_use(self, current, post):
+        for args in [["shops"], ["new", "--shop", "Alpha", "--month", "2025-01"]]:
+            post.reset_mock()
+            with self.assertRaisesRegex(cli.ClientError, "避免占用新名额"):
+                cli.run(args)
             post.assert_called_once_with("shops", {})
 
     @patch.object(cli, "post")

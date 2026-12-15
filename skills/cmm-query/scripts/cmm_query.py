@@ -126,6 +126,13 @@ def build_query(args):
     return query
 
 
+def existing_shops(identity):
+    directory = post("shops", identity)
+    if directory.get("scope") != "existing_seats" or not isinstance(directory.get("shops"), list):
+        raise ClientError("网关未确认已有店铺范围，为避免占用新名额，已停止查询。")
+    return directory
+
+
 def configured_keys(requested, directory):
     """Resolve every shop from the current directory before sending any query."""
     shops = directory.get("shops")
@@ -139,7 +146,7 @@ def configured_keys(requested, directory):
     for value in requested:
         matches = [s["key"] for s in shops if s["key"] == value or s["name"].lower() == value.lower()]
         if len(matches) != 1:
-            raise ClientError("仅支持已配置的店铺，不能新增店铺。请用 shops 核对完整店名或 key，整批未查询。")
+            raise ClientError("仅支持已配置且网页已查到有效商品的店铺。新增店铺及首次查询请在网页完成。请用 shops 核对完整店名或 key，整批未查询。")
         if matches[0] not in keys:
             keys.append(matches[0])
     return keys
@@ -151,13 +158,14 @@ def run(argv):
     identity = current_user()
     if args.action == "doctor":
         return {"feishuUserReady": True}, 0
-    if query is None:
-        result = post(args.action, identity)
-        if (args.action == "status" and result.get("authorized") is not True) or (
-                args.action == "shops" and not isinstance(result.get("shops"), list)):
+    if args.action == "shops":
+        return existing_shops(identity), 0
+    if args.action == "status":
+        result = post("status", identity)
+        if result.get("authorized") is not True:
             raise ClientError("无法确认权限或店铺列表")
         return result, 0
-    query["shops"] = configured_keys(query["shops"], post("shops", identity))
+    query["shops"] = configured_keys(query["shops"], existing_shops(identity))
     result = post("query", dict(identity, query=query))
     if (result.get("source") != "live" or not isinstance(result.get("rows"), list)
             or not isinstance(result.get("requested"), int) or result["requested"] < 1
