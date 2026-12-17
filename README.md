@@ -10,7 +10,7 @@ Agent Skills 合集，支持 Cursor / Claude Code 及所有兼容 [Agent Skills 
 | [hot-topics](skills/hot-topics/) | 拉微博热搜和 B 站热门榜,喂选题 |
 | [douyin-scraper](skills/douyin-scraper/) | 抓取抖音单条及主页作品，核验封面来源、作者与互动数据 |
 | [tikhub-query](skills/tikhub-query/) | 走公司内部计费网关查 TikTok 视频详情 |
-| [cmm-query](skills/cmm-query/) | 通过飞书查询已激活店铺和达人的销售、商品明细、直播与短视频表现，仅网页可新增 |
+| [cmm-query](skills/cmm-query/) | 飞书登录并单独开通 CLI 权限后，只读查询已激活店铺和达人的销售、商品明细与带货表现 |
 | [video-download](skills/video-download/) | 通用社媒视频下载(抖音/小红书/B站/TikTok/YouTube 等) |
 | [slider-captcha](skills/slider-captcha/) | 自己账号登录遇到滑块拼图时，算出拖动距离并自动拖过去 |
 | [wechat-scraper](skills/wechat-scraper/) | 静态优先，网关和浏览器兜底抓取公众号正文与历史文章 |
@@ -73,17 +73,26 @@ curl -fsSL https://raw.githubusercontent.com/csfuwwc/md-skills/main/install.sh |
 
 ## 蝉妈妈查询（cmm-query）
 
-连接公司 VPN，准备好 Python 3.9 或更高版本，并用公司飞书账号登录 lark-cli。
+使用 Python 3.9 或更高版本。连接公司 VPN，并使用已配置公司应用的 `lark-cli` 登录本人的公司飞书账号。
 
 ```bash
 npx skills add https://github.com/csfuwwc/md-skills --skill cmm-query
 ```
 
-安装后可直接对 Agent 说「用 cmm-query 检查我的飞书授权，并列出可查询的店铺和达人」。首次校验通过后自动登记，无需查询销售数据。
+**CLI 权限需要管理员单独开通。** 首次用公司飞书登录 CMM 网页时，系统会在「CMM 权限管理」表登记员工，默认「网页权限」启用、「CLI 权限」停用。请管理员将本人所在行的「CLI 权限」改为「启用」。两个开关相互独立。
+
+安装后可对 Agent 说「用 cmm-query 检查我的飞书登录和 CLI 权限」。也可以在已安装的 `cmm-query` 目录运行以下命令。
+
+```bash
+python3 scripts/cmm_query.py doctor  # 检查本机飞书登录
+python3 scripts/cmm_query.py status  # 检查 CMM 的 CLI 权限
+```
+
+两项检查都不会自动开通权限或查询销售数据。若 `doctor` 通过但 `status` 返回 403，请核对公司账号和表中的「CLI 权限」。
 
 **Skill 只能查已激活的店铺和达人。新增店铺和首次查询只能在网页完成。** 网页保存后，须查到有效商品，该店才会出现在 Skill 名单。每次查询都会核对名单，只要有一家不在名单内，整批停止，不占用新店铺名额。
 
-达人需在网页「达人分析 → 达人管理」中添加，首次查到有效商品后才对 Skill 开放。使用 `authors` 查看可查名单，使用 `author` 查询指定日期范围的商品、直播和短视频销售明细。达人与店铺名额分别计算，Skill 不支持新增或首次激活。
+在网页「达人分析」粘贴达人主页链接或输入 ID，首次查到有效商品后该达人才对 Skill 开放。使用 `authors` 查看可查名单，使用 `author` 查询指定日期范围的商品、直播和短视频销售明细。达人与店铺名额分别计算，Skill 不支持新增或首次激活。
 
 支持店铺销售汇总、商品明细、月度上新和指定商品在已配置店铺中的销售表现。上新按蝉妈妈首次发现日期统计。详见 [使用说明](skills/cmm-query/SKILL.md)。
 

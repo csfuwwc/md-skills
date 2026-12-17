@@ -63,7 +63,7 @@ def post(action, body):
             return data
     except urllib.error.HTTPError as exc:
         hints = {400: "请核对查询参数、日期和商品 ID", 401: "请先登录公司飞书",
-                 403: "请检查飞书身份与 CMM 启用状态", 404: "请检查公司 VPN 和服务是否上线",
+                 403: "请确认公司飞书身份，先登录 CMM 网页登记，再联系管理员单独启用 CLI", 404: "请检查公司 VPN 和服务是否上线",
                  422: "请用 authors 核对已激活达人" if action=="author" else "请用 shops 核对已配置的店铺", 429: "有其他查询正在执行，请稍后再试",
                  503: "飞书权限校验或数据服务不可用，请联系管理员"}
         raise ClientError(f"HTTP {exc.code} {hints.get(exc.code, '网关请求失败')}") from None
@@ -75,7 +75,7 @@ def parse_args(argv):
     root = argparse.ArgumentParser(description="蝉妈妈店铺销售、商品与达人带货查询")
     commands = root.add_subparsers(dest="action", required=True)
     commands.add_parser("doctor", help="仅检查本机飞书用户身份")
-    commands.add_parser("status", help="核对权限，首次使用自动登记")
+    commands.add_parser("status", help="只读检查 CLI 权限，需管理员单独启用")
     commands.add_parser("shops", help="列出已配置的店铺")
     commands.add_parser("authors", help="仅列出网页已激活的达人")
     author = commands.add_parser("author", help="查询一位已激活达人的直播及短视频带货明细")
