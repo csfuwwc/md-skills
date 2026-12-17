@@ -12,6 +12,33 @@ DIRECTORY = {"scope": "existing_seats", "shops": [{"key": "a", "name": "Alpha"},
 
 
 class QueryTests(unittest.TestCase):
+    @patch.object(cli, "current_user", return_value={})
+    @patch.object(cli, "post")
+    def test_author_scope_and_lookup(self, post, current):
+        row = {"key": "author_1", "name": "样例"}
+        directory = {"scope": "existing_author_seats", "authors": [row]}
+        post.return_value = directory
+        self.assertEqual(cli.run(["authors"]), (directory, 0))
+        args = ["author", "--author", "样例", "--start", "2025-01-01", "--end", "2025-01-01"]
+        for bad in [DIRECTORY, {"authors": [row]}, dict(directory, authors=[]),
+                    dict(directory, authors=[row, row]), dict(directory, authors=[None])]:
+            post.reset_mock()
+            post.return_value = bad
+            with self.assertRaises(cli.ClientError):
+                cli.run(args)
+            post.assert_called_once_with("authors", {})
+        post.reset_mock()
+        post.return_value = directory
+        with self.assertRaises(cli.ClientError):
+            cli.run(args[:2]+["https://www.douyin.com/user/123"]+args[3:])
+        post.assert_called_once_with("authors", {})
+        post.side_effect = [directory, {"name": "样例", "active": True, "source": "live", "rows": [],
+                                        "requested": 1, "completed": 1}]
+        result, code = cli.run(args)
+        self.assertEqual(code, 0)
+        self.assertEqual(result["filters"]["key"], "author_1")
+        post.assert_called_with("author", {"author": {"key": "author_1", "start": "2025-01-01", "end": "2025-01-01"}})
+
     def test_identity(self):
         with patch.object(cli.subprocess, "run") as run:
             profile = {"open_id": "ou_test", "union_id": "synthetic", "tenant_key": "example"}

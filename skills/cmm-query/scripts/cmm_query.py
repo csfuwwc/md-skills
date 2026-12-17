@@ -45,7 +45,7 @@ def current_user():
 
 
 def post(action, body):
-    if action not in {"query", "shops", "status"}:
+    if action not in {"query", "shops", "status", "authors", "author"}:
         raise ClientError("不支持该操作")
     request = urllib.request.Request(
         GATEWAY + action, json.dumps(body).encode(),
@@ -64,7 +64,7 @@ def post(action, body):
     except urllib.error.HTTPError as exc:
         hints = {400: "请核对查询参数、日期和商品 ID", 401: "请先登录公司飞书",
                  403: "请检查飞书身份与 CMM 启用状态", 404: "请检查公司 VPN 和服务是否上线",
-                 422: "请用 shops 核对已配置的店铺", 429: "有其他查询正在执行，请稍后再试",
+                 422: "请用 authors 核对已激活达人" if action=="author" else "请用 shops 核对已配置的店铺", 429: "有其他查询正在执行，请稍后再试",
                  503: "飞书权限校验或数据服务不可用，请联系管理员"}
         raise ClientError(f"HTTP {exc.code} {hints.get(exc.code, '网关请求失败')}") from None
     except (OSError, ValueError, http.client.HTTPException):
@@ -72,11 +72,16 @@ def post(action, body):
 
 
 def parse_args(argv):
-    root = argparse.ArgumentParser(description="蝉妈妈店铺销售与商品查询")
+    root = argparse.ArgumentParser(description="蝉妈妈店铺销售、商品与达人带货查询")
     commands = root.add_subparsers(dest="action", required=True)
     commands.add_parser("doctor", help="仅检查本机飞书用户身份")
     commands.add_parser("status", help="核对权限，首次使用自动登记")
     commands.add_parser("shops", help="列出已配置的店铺")
+    commands.add_parser("authors", help="仅列出网页已激活的达人")
+    author = commands.add_parser("author", help="查询一位已激活达人的直播及短视频带货明细")
+    author.add_argument("--author", required=True, help="仅接受 authors 返回的完整名称或 key")
+    author.add_argument("--start", required=True)
+    author.add_argument("--end", required=True)
     for mode in ("sales", "new", "product"):
         parser = commands.add_parser(mode)
         parser.add_argument("--shop", action="append", required=True, help="仅限 shops 返回的完整店名或 key，可重复指定，不能新增")
@@ -94,10 +99,15 @@ def parse_args(argv):
 
 
 def build_query(args):
-    shops = list(dict.fromkeys(s.strip() for s in args.shop))
-    if not all(shops):
-        raise ClientError("请指定店铺")
-    query = {"mode": args.action, "shops": shops}
+    if args.action == "author":
+        if not args.author.strip():
+            raise ClientError("请指定已激活的达人")
+        query = {}
+    else:
+        shops = list(dict.fromkeys(s.strip() for s in args.shop))
+        if not all(shops):
+            raise ClientError("请指定店铺")
+        query = {"mode": args.action, "shops": shops}
     today = dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).date()
     try:
         if args.action == "new":
@@ -152,12 +162,24 @@ def configured_keys(requested, directory):
     return keys
 
 
+def existing_authors(identity):
+    directory = post("authors", identity)
+    authors = directory.get("authors")
+    if (directory.get("scope") != "existing_author_seats" or not isinstance(authors, list)
+            or any(not isinstance(a, dict) or any(not isinstance(a.get(k), str) or not a[k].strip()
+                                                 for k in ("key", "name")) for a in authors)):
+        raise ClientError("网关未确认已激活达人名单，已停止查询。")
+    return directory
+
+
 def run(argv):
     args = parse_args(argv)
-    query = build_query(args) if hasattr(args, "shop") else None
+    query = build_query(args) if args.action in ("author", "sales", "new", "product") else None
     identity = current_user()
     if args.action == "doctor":
         return {"feishuUserReady": True}, 0
+    if args.action == "authors":
+        return existing_authors(identity), 0
     if args.action == "shops":
         return existing_shops(identity), 0
     if args.action == "status":
@@ -165,13 +187,24 @@ def run(argv):
         if result.get("authorized") is not True:
             raise ClientError("无法确认权限或店铺列表")
         return result, 0
-    query["shops"] = configured_keys(query["shops"], existing_shops(identity))
-    result = post("query", dict(identity, query=query))
+    if args.action == "author":
+        authors = existing_authors(identity)["authors"]
+        name = args.author.strip()
+        matches = [a for a in authors if name == a["key"] or name.lower() == a["name"].lower()]
+        if len(matches) != 1:
+            raise ClientError("仅可查询网页已激活的达人，请用 authors 核对名称或 key。")
+        query["key"] = matches[0]["key"]
+        result = post("author", dict(identity, author=query))
+        if result.get("active") is not True or result.get("name") != matches[0]["name"]:
+            raise ClientError("无法核对达人身份，已停止查询。")
+    else:
+        query["shops"] = configured_keys(query["shops"], existing_shops(identity))
+        result = post("query", dict(identity, query=query))
     if (result.get("source") != "live" or not isinstance(result.get("rows"), list)
             or not isinstance(result.get("requested"), int) or result["requested"] < 1
             or not isinstance(result.get("completed"), int)):
         raise ClientError("未收到有效的蝉妈妈查询结果")
-    partial = (bool(result.get("failures")) or result["completed"] != result["requested"]
+    partial = (bool(result.get("warning")) or bool(result.get("failures")) or result["completed"] != result["requested"]
                or bool(result.get("undated")) or any(row.get("partial") for row in result["rows"]))
     result.update(incomplete=partial, filters=query)
     return result, 2 if partial else 0
