@@ -170,11 +170,25 @@ def login(store):
     raise Failure("本次飞书授权已超时。")
 
 
+def check_prices(items, preview=False):
+    if not isinstance(items, list) or (preview and not items):
+        raise Failure("未获取到该市场的整端商品。")
+    currency = None
+    for item in items:
+        if (not isinstance(item, dict) or not re.fullmatch(r"[A-Z]{3}", str(item.get("currency", "")))
+                or currency not in (None, item["currency"])
+                or any(not isinstance(item.get(k), str) or not re.fullmatch(r"[0-9]+(?:[.][0-9]+)?", item[k])
+                       for k in (("price", "discounted_price") if preview else ("price",)))):
+            raise Failure("市场价格或币种不完整，请重新选国家并核对商品。")
+        currency = item["currency"]
+
+
 def main(args):
     parser = argparse.ArgumentParser(allow_abbrev=False)
     sub = parser.add_subparsers(dest="op", required=True)
-    for name in ("doctor", "login", "logout", "status", "catalog", "preview", "history"):
+    for name in ("doctor", "login", "logout", "status", "markets", "preview", "history"):
         sub.add_parser(name)
+    sub.add_parser("catalog", allow_abbrev=False).add_argument("--country", required=True, type=str.upper)
     for name in ("issue", "reconcile"):
         cmd = sub.add_parser(name, allow_abbrev=False)
         cmd.add_argument("--id", required=True)
@@ -207,14 +221,26 @@ def main(args):
                 store.delete_password(SERVICE, ACCOUNT)
             raise
         return {k: info[k] for k in ("name", "status", "skill")}
+    if a.op == "markets":
+        _, result = checked("discounts/preview", {"markets": True}, sid)
+        markets = result.get("markets")
+        fields = ("code", "name", "name_zh", "currency", "ships")
+        if not isinstance(markets, list) or not markets or any(
+                not isinstance(m, dict) or not all(m.get(k) for k in fields[:-1])
+                or type(m.get("ships")) is not bool for m in markets):
+            raise Failure("未获取到可用的国家或地区，请重新查询。")
+        return {"markets": [{k: m[k] for k in fields} for m in markets]}
     if a.op == "catalog":
-        _, result = checked("discounts/preview", {"catalog": True}, sid)
-        if not isinstance(result.get("items"), list):
-            raise Failure("未获取到整端商品，请检查服务版本。")
-        items = [{"sku": x["sku"], "label": x["label"],
+        if not re.fullmatch(r"[A-Z]{2}", a.country):
+            raise Failure("请用 markets 查询两位国家或地区代码。")
+        _, result = checked("discounts/preview", {"catalog": True, "country": a.country}, sid)
+        if result.get("country") != a.country:
+            raise Failure("市场与请求不符，请重新选择。")
+        check_prices(result.get("items"))
+        items = [{"sku": x["sku"], "label": x["label"], "price": x["price"], "currency": x["currency"],
                   **{k: x[k] for k in ("name_zh", "spec_zh") if k in x}}
                  for x in result["items"]]
-        return {"items": items}
+        return {"country": a.country, "items": items}
     body = None
     if a.op == "preview":
         raw = sys.stdin.buffer.read(8193)
@@ -222,9 +248,10 @@ def main(args):
             raise Failure("请缩短预览输入。")
         body = json.loads(raw)
         term = "months" if isinstance(body, dict) and "months" in body else "days"
-        fields = {"email", "quantity", "bps", term}
+        fields = {"email", "quantity", "bps", "country", term}
         if (not isinstance(body, dict) or set(body) - {"combine_shipping", "usage_limit"} not in (fields | {"sku"}, fields | {"skus"})
-                or type(body.get("combine_shipping", False)) is not bool
+                or not isinstance(body["country"], str) or not re.fullmatch(r"[A-Z]{2}", body["country"])
+                or type(body.get("combine_shipping", True)) is not bool
                 or type(body.get("usage_limit", 1)) is not int
                 or not 1 <= body.get("usage_limit", 1) <= 2147483647
                 or not all(type(body[k]) is int for k in ("quantity", "bps", term))
@@ -240,6 +267,9 @@ def main(args):
                 or any(not isinstance(s, str) or len(s) > 100 or not re.fullmatch(pattern, s)
                        for s in skus) or len(set(skus)) != len(skus)):
             raise Failure("请从 catalog 中选择不重复的整端 SKU。")
+        if "sku" in body:
+            body["skus"] = [body.pop("sku")]
+        body.setdefault("combine_shipping", True)
         encode_payload(body)
     if a.op in ("issue", "reconcile"):
         if not re.fullmatch(r"[0-9a-f]{32}", a.id):
@@ -254,10 +284,13 @@ def main(args):
     if a.op == "preview" and (result.get("tag") != "B2B" or
                               type(result.get("usage_limit")) is not int or
                               result["usage_limit"] != body.get("usage_limit", 1) or
-                              result.get("combine_shipping") is not body.get("combine_shipping", False)):
+                              result.get("combine_shipping") is not body["combine_shipping"]):
         raise Failure("B2B 标记、使用次数或免邮组合未能核对，禁止发码。请重新预览。")
-    if a.op == "preview" and "skus" in body:
+    if a.op == "preview":
+        if result.get("country") != body["country"]:
+            raise Failure("预览市场与所选国家不符，禁止发码。")
         items = result.get("items")
+        check_prices(items, preview=True)
         if (not isinstance(items, list) or not result.get("id")
                 or [item.get("sku") for item in items] != body["skus"]
                 or any(result.get(k) != body[k] for k in ("quantity", "bps"))):

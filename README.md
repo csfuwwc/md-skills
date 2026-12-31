@@ -30,7 +30,7 @@ Agent Skills 合集，支持 Cursor / Claude Code 及所有兼容 [Agent Skills 
 | [skill-vetter](skills/skill-vetter/) | 第三方 skill 安装前的安全审查与风险分级 |
 | [lark-base-replica](skills/lark-base-replica/) | 复刻或迁移当前用户可合法查看但无法直接复制的飞书多维表格到自己的 Base，包含表、字段、视图、支持的普通记录和可见附件。适用于完全复刻、复制、迁移、备份或重建外部多维表格；源表保持只读，写入前必须确认精确目标 Base。 |
 | [tiktok-scraper](skills/tiktok-scraper/) | 从 TikTok 账号主页抓取账号指标、作品列表、互动数据以及视频或图文素材候选。用于 TikTok 账号上新监测和已有内容数据补齐；固定使用 MD-Browser TikTok 的 9225 CDP，不进入作品详情页。 |
-| [shopify-b2b-discount](skills/shopify-b2b-discount/) | 用中文查找整端 SKU，设置合计起订量、有效期和使用次数，确认 B2B 折扣和可选免邮 |
+| [shopify-b2b-discount](skills/shopify-b2b-discount/) | 按国家查询整端 SKU、币种和折后价，确认 B2B 折扣、有效期、次数和免运费 |
 
 ## 安装
 
@@ -88,7 +88,7 @@ uv run --no-project --with 'keyring>=25,<26' python -B scripts/b2b.py status
 
 无需公司 VPN。客户端在 8081 端口建立 TLS 1.3 加密连接，验证随包分发的公开证书。请勿关闭校验。登录时由员工本人在本机浏览器完成公司飞书授权。管理员需同时启用 B2B 的「账号状态」和「Skill 权限」，无需开通网页权限。
 
-用 `catalog` 查看中文名称、英文原名、每端规格和完整 SKU。一客一码，`usage_limit` 默认为 1，填 5 表示有效期内同一客户最多用 5 次，每笔订单分别达到起订量。有效期可选 1 个月、3 个月、半年、1 年，也可自定义 1 至 30 天。新码自动添加 `B2B` 折扣标记，默认不叠加。可在预览时明确允许与运费折扣组合，实际免邮以结账页为准。选中多个 SKU 时只生成一张码，起订量按所选款式合计。例如选 A、B 并设置满 2 端，买 A 两端或 A、B 各一端均可。先核对客户、商品和优惠，再确认发码。新客户还需要单独确认建档。只查本人记录，超时先核实原申请。详见[使用说明](skills/shopify-b2b-discount/SKILL.md)。
+先用 `markets` 选择可配送国家，再用 `catalog --country JP` 查看该市场的整端商品、完整 SKU 和每端售价。把 JP 换成所选国家代码。预览逐款显示币种、原价和折后价。一客一码，`usage_limit` 默认为 1，填 5 表示有效期内同一客户最多用 5 次，每笔订单分别达到起订量。有效期可选 1 个月、3 个月、半年、1 年，也可自定义 1 至 30 天。新码自动添加 `B2B` 折扣标记，默认勾选「免运费」，可在预览前取消。实际金额以结账页为准。选中多个 SKU 时只生成一张码，起订量按所选款式合计。例如选 A、B 并设置满 2 端，买 A 两端或 A、B 各一端均可。先核对客户、商品和优惠，再确认发码。新客户还需要单独确认建档。只查本人记录，超时先核实原申请。详见[使用说明](skills/shopify-b2b-discount/SKILL.md)。
 
 ## 蝉妈妈查询（cmm-query）
 
