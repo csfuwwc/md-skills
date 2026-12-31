@@ -58,6 +58,13 @@ def connect():
         raise
 
 
+def encode_payload(body):
+    payload = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode()
+    if len(payload) > 2048:
+        raise Failure("选择的 SKU 数据过长，请减少所选商品。")
+    return payload
+
+
 def request(action, body=None, session=None):
     if action not in ALLOWED or (action not in {"start", "exchange", "status"} and not session):
         raise Failure("请求未获授权。")
@@ -71,7 +78,7 @@ def request(action, body=None, session=None):
     if method == "POST":
         if action.startswith("discounts/"):
             headers["Content-Type"] = "application/json"
-            payload = json.dumps(body, ensure_ascii=False).encode()
+            payload = encode_payload(body)
         else:
             headers["Content-Type"] = "application/x-www-form-urlencoded"
             payload = urlencode(body or {}).encode()
@@ -166,7 +173,7 @@ def login(store):
 def main(args):
     parser = argparse.ArgumentParser(allow_abbrev=False)
     sub = parser.add_subparsers(dest="op", required=True)
-    for name in ("doctor", "login", "logout", "status", "preview", "history"):
+    for name in ("doctor", "login", "logout", "status", "catalog", "preview", "history"):
         sub.add_parser(name)
     for name in ("issue", "reconcile"):
         cmd = sub.add_parser(name, allow_abbrev=False)
@@ -200,15 +207,30 @@ def main(args):
                 store.delete_password(SERVICE, ACCOUNT)
             raise
         return {k: info[k] for k in ("name", "status", "skill")}
+    if a.op == "catalog":
+        _, result = checked("discounts/preview", {"catalog": True}, sid)
+        if not isinstance(result.get("items"), list):
+            raise Failure("未获取到整端商品，请检查服务版本。")
+        return {"items": [{"sku": x["sku"], "label": x["label"]} for x in result["items"]]}
     body = None
     if a.op == "preview":
-        body = json.loads(sys.stdin.buffer.read(2049))
-        if (not isinstance(body, dict) or set(body) != {"email", "sku", "quantity", "bps", "days"}
+        raw = sys.stdin.buffer.read(8193)
+        if len(raw) > 8192:
+            raise Failure("请缩短预览输入。")
+        body = json.loads(raw)
+        fields = {"email", "quantity", "bps", "days"}
+        if (not isinstance(body, dict) or set(body) not in (fields | {"sku"}, fields | {"skus"})
                 or not all(type(body[k]) is int for k in ("quantity", "bps", "days"))
-                or not all(isinstance(body[k], str) and body[k].strip() for k in ("email", "sku"))
+                or not isinstance(body["email"], str) or not body["email"].strip()
                 or not 1 <= body["bps"] <= 10000 or not 1 <= body["days"] <= 30
                 or not 1 <= body["quantity"] <= 1000000):
             raise Failure("请核对预览输入字段和范围。")
+        skus = body["skus"] if "skus" in body else [body["sku"]]
+        if (not isinstance(skus, list) or not 1 <= len(skus) <= 100
+                or any(not isinstance(s, str) or not re.fullmatch(r"[a-zA-Z0-9_./+-]{1,100}", s)
+                       for s in skus) or len(set(skus)) != len(skus)):
+            raise Failure("请从 catalog 中选择不重复的整端 SKU。")
+        encode_payload(body)
     if a.op in ("issue", "reconcile"):
         if not re.fullmatch(r"[0-9a-f]{32}", a.id):
             raise Failure("请使用本人预览或记录中的申请 ID。")
@@ -216,6 +238,12 @@ def main(args):
         if a.op == "issue":
             body.update(confirm=True, create_customer=a.create_customer)
     _, result = checked("discounts/" + a.op, body, sid)
+    if a.op == "preview" and "skus" in body:
+        items = result.get("items")
+        if (not isinstance(items, list) or not result.get("id")
+                or [item.get("sku") for item in items] != body["skus"]
+                or any(result.get(k) != body[k] for k in ("quantity", "bps", "days"))):
+            raise Failure("预览与所选商品或条件不一致，请重新核对，禁止发码。")
     if a.op == "history":
         for item in result["items"]:
             item.pop("code", None)
