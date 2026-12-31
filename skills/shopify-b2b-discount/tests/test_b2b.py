@@ -109,3 +109,39 @@ class ClientTests(TestCase):
         self.assertEqual(b2b.main(["login"]), {"name": "employee", "authorized": True})
         self.assertEqual(sleep.call_args_list, [mock.call(5), mock.call(8)])
         self.store.set_password.assert_called_once_with(b2b.SERVICE, b2b.ACCOUNT, self.sid)
+
+    @mock.patch.object(b2b, "request")
+    def test_catalog_is_authorized_preview_only(self, req):
+        item = {"sku": "A", "label": "Whole Set"}
+        req.return_value = 200, {"items": [{**item, "internal": "omit"}]}
+        self.assertEqual(b2b.main(["catalog"]), {"items": [item]})
+        req.assert_called_once_with("discounts/preview", {"catalog": True}, self.sid)
+        self.store.get_password.return_value = None
+        with self.assertRaises(b2b.Failure):
+            b2b.main(["catalog"])
+        self.assertEqual(req.call_count, 1)
+
+    @mock.patch.object(b2b, "request")
+    def test_mixed_single_request(self, req):
+        fields = dict(email="buyer@example.invalid", skus=["A", "B"], quantity=2, bps=2000, days=7)
+
+        def preview(**overrides):
+            data = json.dumps({**fields, **overrides}).encode()
+            with mock.patch.object(sys, "stdin", buffer=io.BytesIO(data)):
+                return b2b.main(["preview"])
+
+        for skus in [[], ["A", "A"], ["A", " "], "A", ["A", 2], None,
+                     ["SKU"+str(i) for i in range(101)], ["A"*95+str(i) for i in range(25)]]:
+            with self.assertRaises(b2b.Failure):
+                preview(skus=skus)
+        with self.assertRaises(b2b.Failure):
+            preview(sku="A")
+        req.assert_not_called()
+        result = dict(fields, id=self.ident, items=[{"sku": "A"}, {"sku": "B"}])
+        req.return_value = 200, result
+        self.assertEqual(preview()["items"], result["items"])
+        req.assert_called_once_with("discounts/preview", fields, self.sid)
+        for wrong in [dict(quantity=1), dict(items=[{"sku": "A"}]), dict(bps=10000)]:
+            req.return_value = 200, {**result, **wrong}
+            with self.assertRaises(b2b.Failure):
+                preview()
