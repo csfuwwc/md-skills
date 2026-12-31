@@ -1,4 +1,4 @@
 interface:
-  display_name: "Shopify B2B 专属折扣"
-  short_description: "按国家查询整端 SKU、币种和折后价，确认 B2B 折扣、有效期、次数和免运费"
-  default_prompt: "使用 $shopify-b2b-discount 先选国家或地区，再查在售整端及当地原价与折后价，核对客户邮箱、所选 SKU、合计起订量、按月或自定义的有效期、该客户最多可用次数及是否免运费，预览混搭优惠，等我确认后再发码。"
+  display_name: "Shopify B2B 专属折扣与付款链接"
+  short_description: "按市场核对整端价格、发专属码，或按款设置端数并生成草稿付款链接"
+  default_prompt: "使用 $shopify-b2b-discount 核对本人权限和市场商品。发码时确认专属优惠条件，建单时逐款核对端数、优惠、运费和试算总额。等我确认预览后再执行，付款链接仅复制到本机。"

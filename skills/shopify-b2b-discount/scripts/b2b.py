@@ -19,7 +19,7 @@ CA = Path(__file__).resolve().parent.parent / "assets" / "gateway.pem"
 SERVICE = "shopify-b2b-discount." + AUTHORITY
 ACCOUNT = "current-employee"
 ALLOWED = {"start", "exchange", "status", "logout", "discounts/preview",
-           "discounts/issue", "discounts/history", "discounts/reconcile"}
+           "discounts/issue", "discounts/history", "discounts/reconcile", "discounts/draft"}
 
 
 class Failure(Exception):
@@ -129,6 +129,8 @@ def checked(action, data=None, session=None):
         410: "授权已过期，请重新 login。",
         429: "操作过于频繁，请稍后再试。",
     }
+    if action == "discounts/draft" and status not in (400, 403, 409, 429):
+        raise Failure("请先查 orders 并刷新原草稿，勿重复建单。")
     if status == 202:
         raise Failure("发码结果待核实，请查 history 并用 reconcile 核对原申请，不要重新发码。")
     if action.startswith("discounts/") and status in (400, 403, 409, 429):
@@ -183,6 +185,118 @@ def check_prices(items, preview=False):
         currency = item["currency"]
 
 
+def order_input():
+    raw = sys.stdin.buffer.read(8193)
+    if len(raw) > 8192:
+        raise Failure("请缩短输入。")
+    data = json.loads(raw)
+    invalid = Failure("请核对邮箱、国家、优惠方式及整端 SKU，每款限 1 至 99 端。")
+    if not isinstance(data, dict):
+        raise invalid
+    data.setdefault("free_shipping", True)
+    mode = data.get("mode")
+    allowed = {"email", "country", "lines", "mode", "free_shipping"}
+    if mode == "existing":
+        allowed.add("offer_id")
+        if not re.fullmatch("[a-f0-9]{32}", str(data.get("offer_id", ""))):
+            raise invalid
+    elif mode in ("custom", "new"):
+        allowed.add("bps")
+        if type(data.get("bps")) is not int or not (0 if mode == "custom" else 1) <= data["bps"] <= 10000:
+            raise invalid
+        if mode == "new":
+            data.setdefault("usage_limit", 1)
+            term = "months" if "months" in data else "days"
+            allowed.update({"usage_limit", term})
+            if (type(data.get(term)) is not int or type(data["usage_limit"]) is not int
+                    or not 1 <= data["usage_limit"] <= 2147483647
+                    or (data[term] not in (1, 3, 6, 12) if term == "months" else not 1 <= data[term] <= 30)):
+                raise invalid
+    else:
+        raise invalid
+    if (set(data) != allowed or not isinstance(data["email"], str) or not data["email"].strip()
+            or not isinstance(data["country"], str) or not re.fullmatch("[A-Z]{2}", data["country"])
+            or type(data["free_shipping"]) is not bool or not isinstance(data["lines"], list)
+            or not 1 <= len(data["lines"]) <= 100):
+        raise invalid
+    seen = set()
+    for item in data["lines"]:
+        if (not isinstance(item, dict) or set(item) != {"sku", "quantity"}
+                or not isinstance(item["sku"], str) or len(item["sku"]) > 100
+                or not re.fullmatch(r"[a-zA-Z0-9_./+-]+(?:\*[1-9][0-9]*)?", item["sku"])
+                or item["sku"] in seen or type(item["quantity"]) is not int or not 1 <= item["quantity"] <= 99):
+            raise invalid
+        seen.add(item["sku"])
+    data["email"] = data["email"].strip().lower()
+    return data
+
+
+def copy_invoice(link, english):
+    import subprocess
+    parsed = urlsplit(link)
+    if (parsed.scheme != "https" or not parsed.path.strip("/") or
+            parsed.netloc not in {"www.funcinating.com", "funcinating.com", "shopify.com", "checkout.shopify.com",
+                                  "shop.app", "qs0nxk-ft.myshopify.com", "funcinating-mystery.myshopify.com"}
+            or re.search(r"[\s\\]", link)):
+        raise Failure("付款链接未通过验证，请核实原草稿。")
+    text = ("Please review your order, enter your shipping address and complete checkout securely with Shopify. "
+            "The final amount is shown at checkout.\n" if english else "") + link
+    options = ([["/usr/bin/pbcopy"]] if sys.platform == "darwin" else [["clip.exe"]]
+               if sys.platform == "win32" else [["wl-copy"], ["xclip", "-selection", "clipboard"]])
+    for command in options:
+        try:
+            subprocess.run(command, input=text.encode(), timeout=4, check=True,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return True
+        except (OSError, subprocess.SubprocessError):
+            continue
+    return False
+
+
+def orders(a, sid):
+    action = {"order-preview": "preview", "order-create": "create", "order-refresh": "refresh", "orders": "history"}[a.op]
+    body = {"action": action}
+    if action == "preview":
+        body["input"] = order_input()
+    elif action in ("create", "refresh"):
+        if not re.fullmatch("[a-f0-9]{32}", a.id):
+            raise Failure("请使用本人预览或记录中的申请 ID。")
+        body["id"] = a.id
+        if action == "create":
+            body.update(confirm=True, create_customer=a.create_customer)
+    encode_payload(body)
+    try:
+        _, result = checked("discounts/draft", body, sid)
+    except Failure:
+        raise
+    except Exception:
+        raise Failure("未核实草稿，请先查 orders 并刷新原记录，勿重复建单。") from None
+    link = result.pop("invoice_url", None)
+    if action == "preview":
+        expected = body["input"]
+        items = result.get("items")
+        check_prices(items, bool(result.get("bps")))
+        amounts = result.get("amounts", {})
+        if (not re.fullmatch("[a-f0-9]{32}", str(result.get("id", "")))
+                or any(result.get(k) != v for k, v in expected.items())
+                or [x["sku"] for x in items] != [x["sku"] for x in expected["lines"]]
+                or amounts.get("currency") != items[0]["currency"]
+                or len(amounts.get("line_totals", [])) != len(items)
+                or not amounts.get("total") or type(result.get("new_customer")) is not bool):
+            raise Failure("试算与请求不符，请重新核对，禁止建单。")
+    elif action == "history":
+        for item in result["items"]:
+            item.pop("invoice_url", None)
+    else:
+        if result.get("id") != a.id:
+            raise Failure("申请 ID 不符，请先核实原草稿。")
+        if result.get("status") == "open" and link:
+            result["copied"] = copy_invoice(link, a.english)
+            if not result["copied"]:
+                result["message"] = "本机剪贴板不可用，请换有剪贴板的个人设备刷新原记录，勿重建。"
+    return result
+
+
 def main(args):
     parser = argparse.ArgumentParser(allow_abbrev=False)
     sub = parser.add_subparsers(dest="op", required=True)
@@ -193,6 +307,14 @@ def main(args):
         cmd = sub.add_parser(name, allow_abbrev=False)
         cmd.add_argument("--id", required=True)
         if name == "issue":
+            cmd.add_argument("--confirm", required=True, action="store_true")
+            cmd.add_argument("--create-customer", action="store_true")
+    for name in ("order-preview", "orders", "order-create", "order-refresh"):
+        cmd = sub.add_parser(name, allow_abbrev=False)
+        if name in ("order-create", "order-refresh"):
+            cmd.add_argument("--id", required=True)
+            cmd.add_argument("--english", action="store_true")
+        if name == "order-create":
             cmd.add_argument("--confirm", required=True, action="store_true")
             cmd.add_argument("--create-customer", action="store_true")
     a = parser.parse_args(args)
@@ -220,7 +342,9 @@ def main(args):
             if store.get_password(SERVICE, ACCOUNT) == sid:
                 store.delete_password(SERVICE, ACCOUNT)
             raise
-        return {k: info[k] for k in ("name", "status", "skill")}
+        return {**{k: info[k] for k in ("name", "status", "skill")}, "draft": info.get("draft") is True}
+    if a.op.startswith("order"):
+        return orders(a, sid)
     if a.op == "markets":
         _, result = checked("discounts/preview", {"markets": True}, sid)
         markets = result.get("markets")

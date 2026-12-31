@@ -207,3 +207,51 @@ class ClientTests(TestCase):
             req.return_value = 200, {**result, **mismatch}
             with self.assertRaises(b2b.Failure):
                 preview()
+
+    @mock.patch.object(b2b, "request")
+    def test_order_input_and_receipt(self, req):
+        data = dict(email="test@example.test", mode="custom", bps=2000, country="US",
+                    lines=[dict(sku="SET*8", quantity=99), dict(sku="SET-B", quantity=1)])
+
+        def preview(value):
+            stream = io.BytesIO(json.dumps(value).encode())
+            with mock.patch.object(sys, "stdin", mock.Mock(buffer=stream)):
+                return b2b.main(["order-preview"])
+
+        for qty in (True, 0, 100, 1.5):
+            with self.assertRaises(b2b.Failure):
+                preview(dict(data, lines=[dict(sku="SET*8", quantity=qty)]))
+        for extra in ({"quantity": 3}, {"lines": data["lines"] * 2}, {"mode": "existing"}, {"mode": "new"}):
+            with self.assertRaises(b2b.Failure):
+                preview({**data, **extra})
+        req.assert_not_called()
+        response = dict(data, free_shipping=True, items=[priced("SET*8"), priced("SET-B")],
+                        id=self.ident, new_customer=False,
+                        amounts=dict(currency="USD", total="12787.2", line_totals=["12659.33", "127.87"]))
+        req.return_value = 200, response
+        self.assertTrue(preview(data)["free_shipping"])
+        req.assert_called_once_with("discounts/draft", {"action": "preview", "input": dict(data, free_shipping=True)}, self.sid)
+        with self.assertRaises(b2b.Failure):
+            preview(dict(data, bps=999))
+
+    @mock.patch.object(b2b, "request")
+    def test_order_link_and_consent(self, req):
+        args = ["order-create", "--id", self.ident]
+        with mock.patch.object(sys, "stderr", io.StringIO()), self.assertRaises(SystemExit):
+            b2b.main(args)
+        req.assert_not_called()
+        link = "https://www.funcinating.com/fixture"
+        req.return_value = 200, dict(id=self.ident, status="open", invoice_url=link)
+        with mock.patch("subprocess.run") as copy:
+            result = b2b.main(args + ["--confirm", "--english"])
+            self.assertTrue(result["copied"])
+            self.assertNotIn(link, json.dumps(result))
+            self.assertIn(link.encode(), copy.call_args.kwargs["input"])
+            self.assertNotIn(link, repr(copy.call_args.args))
+        req.assert_called_once_with("discounts/draft", dict(action="create", id=self.ident, confirm=True,
+                                                          create_customer=False), self.sid)
+        req.return_value = 202, {}
+        with self.assertRaisesRegex(b2b.Failure, "勿重复建单"):
+            b2b.main(args + ["--confirm"])
+        with self.assertRaises(b2b.Failure):
+            b2b.copy_invoice("https://www.funcinating.com.example.org/fixture", False)
