@@ -1,0 +1,4 @@
+interface:
+  display_name: "Shopify B2B 专属折扣"
+  short_description: "通过飞书本人授权，核对客户邮箱、SKU 和起订量，确认后生成专属折扣码"
+  default_prompt: "使用 $shopify-b2b-discount 核对客户邮箱和商品 SKU，预览优惠条件，等我确认后再发码。"

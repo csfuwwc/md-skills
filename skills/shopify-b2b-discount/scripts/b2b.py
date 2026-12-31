@@ -1,0 +1,233 @@
+#!/usr/bin/env python3
+"""Employee-scoped Shopify B2B discounts. No plaintext fallback."""
+import argparse
+import http.client
+import json
+from pathlib import Path
+import re
+import socket
+import ssl
+import sys
+import time
+from urllib.parse import urlencode, urlsplit
+import webbrowser
+
+HOST = "api-ai.modianinc.com"
+PORT = 8081
+AUTHORITY = f"{HOST}:{PORT}"
+CA = Path(__file__).resolve().parent.parent / "assets" / "gateway.pem"
+SERVICE = "shopify-b2b-discount." + AUTHORITY
+ACCOUNT = "current-employee"
+ALLOWED = {"start", "exchange", "status", "logout", "discounts/preview",
+           "discounts/issue", "discounts/history", "discounts/reconcile"}
+
+
+class Failure(Exception):
+    pass
+
+
+class Expired(Failure):
+    pass
+
+
+def connect():
+    # Authenticate the installation with the certificate bundled in this Skill.
+    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    tls.minimum_version = ssl.TLSVersion.TLSv1_3
+    tls.load_verify_locations(cafile=str(CA))
+    raw = socket.create_connection((HOST, PORT), timeout=10)
+    try:
+        raw.sendall((f"GET /B2B/skill/connect HTTP/1.1\r\nHost: {AUTHORITY}\r\n"
+                     "Connection: Upgrade\r\nUpgrade: TLS/1.3\r\n\r\n").encode("ascii"))
+        buf = bytearray()
+        deadline = time.monotonic() + 12
+        while not buf.endswith(b"\r\n\r\n"):
+            c = raw.recv(1)
+            if not c or len(buf) >= 1024 or time.monotonic() >= deadline:
+                raise Failure("安全连接建立失败，请检查网络或更新 Skill。")
+            buf.extend(c)
+        lines = bytes(buf).lower().split(b"\r\n")
+        if not (lines[0].startswith(b"http/1.1 101 ") and b"upgrade: tls/1.3" in lines
+                and b"connection: upgrade" in lines):
+            raise Failure("服务器未接受加密连接，已停止。请检查网络或更新 Skill。")
+        secure = tls.wrap_socket(raw, server_hostname=HOST)
+        secure.settimeout(65)
+        return secure
+    except BaseException:
+        raw.close()
+        raise
+
+
+def request(action, body=None, session=None):
+    if action not in ALLOWED or (action not in {"start", "exchange", "status"} and not session):
+        raise Failure("请求未获授权。")
+    headers = {"Connection": "close", "Host": AUTHORITY}
+    method = "GET" if action in {"status", "discounts/history"} else "POST"
+    payload = None
+    if session:
+        if not re.fullmatch(r"[a-zA-Z0-9_-]{43}", session):
+            raise Failure("会话不可用，请重新授权。")
+        headers["Authorization"] = "Bearer " + session
+    if method == "POST":
+        if action.startswith("discounts/"):
+            headers["Content-Type"] = "application/json"
+            payload = json.dumps(body, ensure_ascii=False).encode()
+        else:
+            headers["Content-Type"] = "application/x-www-form-urlencoded"
+            payload = urlencode(body or {}).encode()
+    conn = http.client.HTTPSConnection(HOST, PORT, timeout=65)
+    try:
+        conn.sock = connect()
+        conn.auto_open = False
+        conn.request(method, "/B2B/skill/" + action, payload, headers)
+        response = conn.getresponse()
+        raw = response.read(131073)
+        if len(raw) > 131072:
+            raise Failure("响应过大，已停止。")
+        status = response.status
+        parsed = json.loads(raw) if raw and response.headers.get_content_type() == "application/json" else {}
+        if not isinstance(parsed, dict):
+            raise Failure("响应格式错误。")
+        return status, parsed
+    finally:
+        conn.close()
+
+
+def vault():
+    # Never fall back to a file-based backend.
+    try:
+        if sys.platform == "darwin":
+            from keyring.backends.macOS import Keyring
+        elif sys.platform == "win32":
+            from keyring.backends.Windows import WinVaultKeyring as Keyring
+        elif sys.platform.startswith("linux"):
+            from keyring.backends.SecretService import Keyring
+        else:
+            raise Failure("当前系统缺少支持的个人凭据库。")
+        return Keyring()
+    except Exception:
+        raise Failure("请安装 Python keyring 并启用本机系统凭据库。") from None
+
+
+def checked(action, data=None, session=None):
+    status, obj = request(action, data, session)
+    if status in (200, 204) or status == 202 and action == "exchange":
+        return status, obj
+    if status == 401:
+        raise Expired("会话已过期，请重新 login。")
+    messages = {
+        400: "请核对邮箱、准确 SKU、数量、优惠和有效期。",
+        403: "授权未通过。请核对公司账号、账号状态和 Skill 权限。",
+        409: "请检查预览有效期、建档确认及重复发码记录。",
+        410: "授权已过期，请重新 login。",
+        429: "操作过于频繁，请稍后再试。",
+    }
+    if status == 202:
+        raise Failure("发码结果待核实，请查 history 并用 reconcile 核对原申请，不要重新发码。")
+    if action.startswith("discounts/") and status in (400, 403, 409, 429):
+        message = obj.get("message")
+        if isinstance(message, str) and message and len(message) < 128:
+            raise Failure(message)
+    raise Failure(messages.get(status, "服务暂不可用，请先查 history，勿重复发码。"))
+
+
+def login(store):
+    if store.get_password(SERVICE, ACCOUNT):
+        raise Failure("本机已有会话，请先 status。切换员工时先 logout。")
+    _, p = checked("start")
+    url = p["browser"]
+    u = urlsplit(url)
+    if (any(ord(c) <= 32 or ord(c) == 127 for c in url) or "\\" in url
+            or u.scheme != "https" or u.netloc != "accounts.feishu.cn" or not u.path.startswith("/oauth/")
+            or not re.fullmatch(r"[a-zA-Z0-9_-]{43}", p["handle"])):
+        raise Failure("授权地址异常。")
+    end = time.monotonic() + min(int(p["expires_in"]), 300)
+    if not webbrowser.open(url, new=2):
+        raise Failure("无法打开本机浏览器。请在员工本人电脑完成登录。")
+    delay = max(int(p["interval"]), 5)
+    while time.monotonic() + delay < end:
+        time.sleep(delay)
+        status, result = checked("exchange", {"handle": p["handle"]})
+        if status == 202:
+            delay = max(int(result["interval"]), 5)
+            continue
+        sid = result["session"]
+        if not re.fullmatch(r"[a-zA-Z0-9_-]{43}", sid):
+            raise Failure("授权异常。")
+        try:
+            store.set_password(SERVICE, ACCOUNT, sid)
+        except Exception:
+            checked("logout", session=sid)
+            raise Failure("系统凭据库无法保存会话，已注销。") from None
+        return {"authorized": True, "name": result["name"]}
+    raise Failure("本次飞书授权已超时。")
+
+
+def main(args):
+    parser = argparse.ArgumentParser(allow_abbrev=False)
+    sub = parser.add_subparsers(dest="op", required=True)
+    for name in ("doctor", "login", "logout", "status", "preview", "history"):
+        sub.add_parser(name)
+    for name in ("issue", "reconcile"):
+        cmd = sub.add_parser(name, allow_abbrev=False)
+        cmd.add_argument("--id", required=True)
+        if name == "issue":
+            cmd.add_argument("--confirm", required=True, action="store_true")
+            cmd.add_argument("--create-customer", action="store_true")
+    a = parser.parse_args(args)
+    if a.op == "doctor":
+        status, _ = request("status")
+        if status != 401:
+            raise Failure("未通过匿名拒绝检查。")
+        return {"tls": True, "anonymous_rejected": True, "vpn_required": False}
+    store = vault()
+    if a.op == "login":
+        return login(store)
+    sid = store.get_password(SERVICE, ACCOUNT)
+    if not sid:
+        if a.op == "logout":
+            return {"logged_out": True}
+        raise Failure("请先本人执行 login 授权。")
+    if a.op == "logout":
+        checked("logout", session=sid)
+        store.delete_password(SERVICE, ACCOUNT)
+        return {"logged_out": True}
+    if a.op == "status":
+        try:
+            _, info = checked("status", session=sid)
+        except Expired:
+            if store.get_password(SERVICE, ACCOUNT) == sid:
+                store.delete_password(SERVICE, ACCOUNT)
+            raise
+        return {k: info[k] for k in ("name", "status", "skill")}
+    body = None
+    if a.op == "preview":
+        body = json.loads(sys.stdin.buffer.read(2049))
+        if (not isinstance(body, dict) or set(body) != {"email", "sku", "quantity", "bps", "days"}
+                or not all(type(body[k]) is int for k in ("quantity", "bps", "days"))
+                or not all(isinstance(body[k], str) and body[k].strip() for k in ("email", "sku"))
+                or not 1 <= body["bps"] <= 10000 or not 1 <= body["days"] <= 30
+                or not 1 <= body["quantity"] <= 1000000):
+            raise Failure("请核对预览输入字段和范围。")
+    if a.op in ("issue", "reconcile"):
+        if not re.fullmatch(r"[0-9a-f]{32}", a.id):
+            raise Failure("请使用本人预览或记录中的申请 ID。")
+        body = {"id": a.id}
+        if a.op == "issue":
+            body.update(confirm=True, create_customer=a.create_customer)
+    _, result = checked("discounts/" + a.op, body, sid)
+    if a.op == "history":
+        for item in result["items"]:
+            item.pop("code", None)
+    return result
+
+
+if __name__ == "__main__":
+    try:
+        print(json.dumps(main(sys.argv[1:]), ensure_ascii=False))
+    except Failure as err:
+        print(json.dumps({"error": str(err)}, ensure_ascii=False), file=sys.stderr)
+        sys.exit(1)
+    except Exception:
+        print('{"error":"无法确认结果，请检查安全连接、个人凭据库或输入格式。发码后先查 history，勿重复提交。"}', file=sys.stderr)
+        sys.exit(1)
