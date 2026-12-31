@@ -1,4 +1,4 @@
 interface:
   display_name: "Shopify B2B 专属折扣"
-  short_description: "通过飞书本人授权，选择多个潮玩整端 SKU，按合计起订量预览并确认发码"
-  default_prompt: "使用 $shopify-b2b-discount 查询在售整端，核对客户邮箱、所选 SKU 和合计起订量，预览混搭优惠，等我确认后再发码。"
+  short_description: "用中文查找整端 SKU，设置合计起订量、有效期和使用次数，确认 B2B 折扣和可选免邮"
+  default_prompt: "使用 $shopify-b2b-discount 按中文查询在售整端，核对客户邮箱、所选 SKU、合计起订量、按月或自定义的有效期、该客户最多可用次数及是否允许组合免邮，预览混搭优惠，等我确认后再发码。"

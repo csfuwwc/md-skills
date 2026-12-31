@@ -211,23 +211,33 @@ def main(args):
         _, result = checked("discounts/preview", {"catalog": True}, sid)
         if not isinstance(result.get("items"), list):
             raise Failure("未获取到整端商品，请检查服务版本。")
-        return {"items": [{"sku": x["sku"], "label": x["label"]} for x in result["items"]]}
+        items = [{"sku": x["sku"], "label": x["label"],
+                  **{k: x[k] for k in ("name_zh", "spec_zh") if k in x}}
+                 for x in result["items"]]
+        return {"items": items}
     body = None
     if a.op == "preview":
         raw = sys.stdin.buffer.read(8193)
         if len(raw) > 8192:
             raise Failure("请缩短预览输入。")
         body = json.loads(raw)
-        fields = {"email", "quantity", "bps", "days"}
-        if (not isinstance(body, dict) or set(body) not in (fields | {"sku"}, fields | {"skus"})
-                or not all(type(body[k]) is int for k in ("quantity", "bps", "days"))
+        term = "months" if isinstance(body, dict) and "months" in body else "days"
+        fields = {"email", "quantity", "bps", term}
+        if (not isinstance(body, dict) or set(body) - {"combine_shipping", "usage_limit"} not in (fields | {"sku"}, fields | {"skus"})
+                or type(body.get("combine_shipping", False)) is not bool
+                or type(body.get("usage_limit", 1)) is not int
+                or not 1 <= body.get("usage_limit", 1) <= 2147483647
+                or not all(type(body[k]) is int for k in ("quantity", "bps", term))
                 or not isinstance(body["email"], str) or not body["email"].strip()
-                or not 1 <= body["bps"] <= 10000 or not 1 <= body["days"] <= 30
+                or not 1 <= body["bps"] <= 10000
+                or (term == "days" and not 1 <= body[term] <= 30)
+                or (term == "months" and body[term] not in (1, 3, 6, 12))
                 or not 1 <= body["quantity"] <= 1000000):
             raise Failure("请核对预览输入字段和范围。")
         skus = body["skus"] if "skus" in body else [body["sku"]]
+        pattern = r"[a-zA-Z0-9_./+-]+" + (r"(?:\*[1-9][0-9]*)?" if "skus" in body else "")
         if (not isinstance(skus, list) or not 1 <= len(skus) <= 100
-                or any(not isinstance(s, str) or not re.fullmatch(r"[a-zA-Z0-9_./+-]{1,100}", s)
+                or any(not isinstance(s, str) or len(s) > 100 or not re.fullmatch(pattern, s)
                        for s in skus) or len(set(skus)) != len(skus)):
             raise Failure("请从 catalog 中选择不重复的整端 SKU。")
         encode_payload(body)
@@ -238,11 +248,19 @@ def main(args):
         if a.op == "issue":
             body.update(confirm=True, create_customer=a.create_customer)
     _, result = checked("discounts/" + a.op, body, sid)
+    if a.op == "preview" and (type(result.get(term)) is not int or result[term] != body[term]
+                              or ("days" in result and "months" in result)):
+        raise Failure("预览有效期与请求不一致，禁止发码。请重新预览。")
+    if a.op == "preview" and (result.get("tag") != "B2B" or
+                              type(result.get("usage_limit")) is not int or
+                              result["usage_limit"] != body.get("usage_limit", 1) or
+                              result.get("combine_shipping") is not body.get("combine_shipping", False)):
+        raise Failure("B2B 标记、使用次数或免邮组合未能核对，禁止发码。请重新预览。")
     if a.op == "preview" and "skus" in body:
         items = result.get("items")
         if (not isinstance(items, list) or not result.get("id")
                 or [item.get("sku") for item in items] != body["skus"]
-                or any(result.get(k) != body[k] for k in ("quantity", "bps", "days"))):
+                or any(result.get(k) != body[k] for k in ("quantity", "bps"))):
             raise Failure("预览与所选商品或条件不一致，请重新核对，禁止发码。")
     if a.op == "history":
         for item in result["items"]:

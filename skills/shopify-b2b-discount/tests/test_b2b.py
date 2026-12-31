@@ -76,7 +76,7 @@ class ClientTests(TestCase):
 
     @mock.patch.object(b2b, "request")
     def test_preview(self, req):
-        req.return_value = 200, {"id": self.ident}
+        req.return_value = 200, {"id": self.ident, "tag": "B2B", "usage_limit": 1, "combine_shipping": False, "days": 7}
         fields = dict(email="buyer@example.invalid", sku="SET", quantity=1, bps=2000, days=7)
         for bad in [dict(quantity=True), dict(bps=10001), dict(days=31), dict(confirm=True), dict(sku=" ")]:
             with mock.patch.object(sys, "stdin", buffer=io.BytesIO(json.dumps({**fields, **bad}).encode())):
@@ -112,7 +112,7 @@ class ClientTests(TestCase):
 
     @mock.patch.object(b2b, "request")
     def test_catalog_is_authorized_preview_only(self, req):
-        item = {"sku": "A", "label": "Whole Set"}
+        item = {"sku": "A", "label": "Whole Set", "name_zh": "盲盒", "spec_zh": "整端 · 每端 8 盒"}
         req.return_value = 200, {"items": [{**item, "internal": "omit"}]}
         self.assertEqual(b2b.main(["catalog"]), {"items": [item]})
         req.assert_called_once_with("discounts/preview", {"catalog": True}, self.sid)
@@ -137,11 +137,59 @@ class ClientTests(TestCase):
         with self.assertRaises(b2b.Failure):
             preview(sku="A")
         req.assert_not_called()
-        result = dict(fields, id=self.ident, items=[{"sku": "A"}, {"sku": "B"}])
+        result = dict(fields, id=self.ident, tag="B2B", usage_limit=1, combine_shipping=False, items=[{"sku": "A"}, {"sku": "B"}])
         req.return_value = 200, result
         self.assertEqual(preview()["items"], result["items"])
         req.assert_called_once_with("discounts/preview", fields, self.sid)
         for wrong in [dict(quantity=1), dict(items=[{"sku": "A"}]), dict(bps=10000)]:
             req.return_value = 200, {**result, **wrong}
+            with self.assertRaises(b2b.Failure):
+                preview()
+
+    @mock.patch.object(b2b, "request")
+    def test_calendar_presets_and_custom_days(self, req):
+        fields = dict(email="buyer@example.invalid", skus=["A"], quantity=2, bps=2000, usage_limit=5)
+        def preview(term):
+            raw = json.dumps({**fields, **term}).encode()
+            with mock.patch.object(sys, "stdin", buffer=io.BytesIO(raw)):
+                return b2b.main(["preview"])
+
+        for bad in [{}, {"months": 6, "days": 7}] + [{"months": x} for x in
+                [0, -1, 2, 5, 13, True, 3.0, "6", None]]:
+            with self.assertRaises(b2b.Failure):
+                preview(bad)
+        req.assert_not_called()
+        for term in [{"months": x} for x in [1, 3, 6, 12]] + [{"days": 1}, {"days": 30}]:
+            result = dict(fields, id=self.ident, tag="B2B", items=[{"sku": "A"}], combine_shipping=False)
+            req.return_value = 200, {**result, **term}
+            self.assertEqual(preview(term)["usage_limit"], 5)
+            req.assert_called_with("discounts/preview", {**fields, **term}, self.sid)
+        for mismatch in [{}, {"months": 1}, {"days": 6}, {"months": 6, "days": 7}]:
+            req.return_value = 200, {**result, **mismatch}
+            with self.assertRaises(b2b.Failure):
+                preview({"months": 6})
+
+    @mock.patch.object(b2b, "request")
+    def test_optional_shipping_and_literal_pack_sku(self, req):
+        fields = dict(email="buyer@example.invalid", skus=["SET*8"], quantity=1,
+                      bps=1250, days=7, combine_shipping=True, usage_limit=5)
+
+        def preview(**changes):
+            payload = json.dumps({**fields, **changes}).encode()
+            with mock.patch.object(sys, "stdin", buffer=io.BytesIO(payload)):
+                return b2b.main(["preview"])
+
+        for bad in [{"usage_limit": x} for x in [0, -2, 1.5, True, 2147483648, None]] + [
+                {"combine_shipping": x} for x in [1, "true", None]] + [
+                {"tag": "other"}, {"skus": ["*"]}, {"skus": ["A*"]}, {"skus": ["A*8*2"]}]:
+            with self.assertRaises(b2b.Failure):
+                preview(**bad)
+        req.assert_not_called()
+        result = dict(fields, id=self.ident, tag="B2B", items=[{"sku": "SET*8"}])
+        req.return_value = 200, result
+        self.assertTrue(preview()["combine_shipping"])
+        req.assert_called_once_with("discounts/preview", fields, self.sid)
+        for mismatch in [{"tag": ""}, {"usage_limit": 1}, {"combine_shipping": False}, {"combine_shipping": 1}]:
+            req.return_value = 200, {**result, **mismatch}
             with self.assertRaises(b2b.Failure):
                 preview()
