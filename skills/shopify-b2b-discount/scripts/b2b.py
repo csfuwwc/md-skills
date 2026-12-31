@@ -185,39 +185,110 @@ def check_prices(items, preview=False):
         currency = item["currency"]
 
 
-def order_input():
+def read_input():
     raw = sys.stdin.buffer.read(8193)
     if len(raw) > 8192:
         raise Failure("请缩短输入。")
-    data = json.loads(raw)
-    invalid = Failure("请核对邮箱、国家、优惠方式及整端 SKU，每款限 1 至 99 端。")
+    try:
+        data = json.loads(raw)
+    except (ValueError, UnicodeError):
+        raise Failure("请通过标准输入提供一个 JSON 对象。") from None
     if not isinstance(data, dict):
-        raise invalid
+        raise Failure("预览参数应为 JSON 对象。")
+    return data
+
+
+def check_quote_id(ident):
+    if not isinstance(ident, str) or not re.fullmatch("[a-f0-9]{32}", ident):
+        raise Failure("请使用本人当前会话返回的报价 ID。")
+
+
+def check_terms(data):
+    term = "months" if "months" in data else "days"
+    data.setdefault("usage_limit", 1)
+    if (type(data.get(term)) is not int or type(data["usage_limit"]) is not int
+            or not 1 <= data["usage_limit"] <= 2147483647
+            or (data[term] not in (1, 3, 6, 12) if term == "months" else not 1 <= data[term] <= 30)):
+        raise Failure("请核对有效期和使用次数。")
+    return term
+
+
+def quote(sid):
+    data = read_input()
     data.setdefault("free_shipping", True)
+    skus = data.get("skus")
+    if (set(data) != {"email", "country", "skus", "bps", "free_shipping"}
+            or not isinstance(data["email"], str) or not data["email"].strip()
+            or not isinstance(data["country"], str) or not re.fullmatch("[A-Z]{2}", data["country"])
+            or type(data["free_shipping"]) is not bool
+            or type(data["bps"]) is not int or not 0 <= data["bps"] <= 10000
+            or not isinstance(skus, list) or not 1 <= len(skus) <= 100
+            or any(not isinstance(s, str) or len(s) > 100
+                   or not re.fullmatch(r"[a-zA-Z0-9_./+-]+(?:\*[1-9][0-9]*)?", s) for s in skus)
+            or len(set(skus)) != len(skus)):
+        raise Failure("请核对邮箱、市场、整端 SKU、优惠比例和免运费选项。")
+    data["email"] = data["email"].strip().lower()
+    body = {"quote": data}
+    encode_payload(body)
+    _, result = checked("discounts/preview", body, sid)
+    check_quote_id(result.get("id"))
+    check_prices(result.get("items"), bool(data["bps"]))
+    if (any(result.get(k) != v for k, v in data.items())
+            or type(result.get("bps")) is not int or type(result.get("free_shipping")) is not bool
+            or type(result.get("new_customer")) is not bool or type(result.get("can_draft")) is not bool
+            or (not data["bps"] and not result["can_draft"])
+            or [x.get("sku") for x in result["items"]] != skus):
+        raise Failure("客户或市场报价不一致，请重新预览。")
+    return {k: result[k] for k in (*data, "id", "items", "new_customer", "can_draft")}
+
+
+def quoted_offer(sid, ident):
+    check_quote_id(ident)
+    data = read_input()
+    term = check_terms(data)
+    if (set(data) != {term, "quantity", "usage_limit"}
+            or type(data["quantity"]) is not int or not 1 <= data["quantity"] <= 1000000):
+        raise Failure("请选择合计起订端数、有效期和使用次数。")
+    body = {"quote_id": ident, **data}
+    _, result = checked("discounts/preview", body, sid)
+    check_quote_id(result.get("id"))
+    check_prices(result.get("items"), True)
+    if (result["id"] == ident or any(result.get(k) != v for k, v in body.items())
+            or type(result.get("new_customer")) is not bool or type(result.get("combine_shipping")) is not bool
+            or result.get("tag") != "B2B" or ("months" in result and "days" in result)
+            or [x.get("sku") for x in result["items"]] != result.get("skus")):
+        raise Failure("发码条件与报价不符，请重新核对。")
+    return result
+
+
+def order_input(quoted=False):
+    data = read_input()
+    invalid = Failure("请按报价顺序逐款填写整端 SKU 和数量，每款限 1 至 99 端。")
+    allowed = {"lines", "mode"}
+    if quoted:
+        data.setdefault("mode", "custom")
+    else:
+        data.setdefault("free_shipping", True)
+        allowed.update({"email", "country", "free_shipping"})
+        if (not isinstance(data.get("email"), str) or not data["email"].strip()
+                or not isinstance(data.get("country"), str) or not re.fullmatch("[A-Z]{2}", data["country"])
+                or type(data["free_shipping"]) is not bool):
+            raise invalid
+        data["email"] = data["email"].strip().lower()
     mode = data.get("mode")
-    allowed = {"email", "country", "lines", "mode", "free_shipping"}
     if mode == "existing":
         allowed.add("offer_id")
-        if not re.fullmatch("[a-f0-9]{32}", str(data.get("offer_id", ""))):
-            raise invalid
+        check_quote_id(data.get("offer_id"))
     elif mode in ("custom", "new"):
-        allowed.add("bps")
-        if type(data.get("bps")) is not int or not (0 if mode == "custom" else 1) <= data["bps"] <= 10000:
-            raise invalid
-        if mode == "new":
-            data.setdefault("usage_limit", 1)
-            term = "months" if "months" in data else "days"
-            allowed.update({"usage_limit", term})
-            if (type(data.get(term)) is not int or type(data["usage_limit"]) is not int
-                    or not 1 <= data["usage_limit"] <= 2147483647
-                    or (data[term] not in (1, 3, 6, 12) if term == "months" else not 1 <= data[term] <= 30)):
+        if not quoted:
+            allowed.add("bps")
+            if type(data.get("bps")) is not int or not (0 if mode == "custom" else 1) <= data["bps"] <= 10000:
                 raise invalid
+        if mode == "new":
+            allowed.update({"usage_limit", check_terms(data)})
     else:
         raise invalid
-    if (set(data) != allowed or not isinstance(data["email"], str) or not data["email"].strip()
-            or not isinstance(data["country"], str) or not re.fullmatch("[A-Z]{2}", data["country"])
-            or type(data["free_shipping"]) is not bool or not isinstance(data["lines"], list)
-            or not 1 <= len(data["lines"]) <= 100):
+    if set(data) != allowed or not isinstance(data["lines"], list) or not 1 <= len(data["lines"]) <= 100:
         raise invalid
     seen = set()
     for item in data["lines"]:
@@ -227,7 +298,6 @@ def order_input():
                 or item["sku"] in seen or type(item["quantity"]) is not int or not 1 <= item["quantity"] <= 99):
             raise invalid
         seen.add(item["sku"])
-    data["email"] = data["email"].strip().lower()
     return data
 
 
@@ -257,7 +327,10 @@ def orders(a, sid):
     action = {"order-preview": "preview", "order-create": "create", "order-refresh": "refresh", "orders": "history"}[a.op]
     body = {"action": action}
     if action == "preview":
-        body["input"] = order_input()
+        if a.quote_id is not None:
+            check_quote_id(a.quote_id)
+            body["quote_id"] = a.quote_id
+        body["input"] = order_input(a.quote_id is not None)
     elif action in ("create", "refresh"):
         if not re.fullmatch("[a-f0-9]{32}", a.id):
             raise Failure("请使用本人预览或记录中的申请 ID。")
@@ -278,6 +351,7 @@ def orders(a, sid):
         check_prices(items, bool(result.get("bps")))
         amounts = result.get("amounts", {})
         if (not re.fullmatch("[a-f0-9]{32}", str(result.get("id", "")))
+                or (a.quote_id is not None and (result.get("quote_id") != a.quote_id or result["id"] == a.quote_id))
                 or any(result.get(k) != v for k, v in expected.items())
                 or [x["sku"] for x in items] != [x["sku"] for x in expected["lines"]]
                 or amounts.get("currency") != items[0]["currency"]
@@ -300,8 +374,9 @@ def orders(a, sid):
 def main(args):
     parser = argparse.ArgumentParser(allow_abbrev=False)
     sub = parser.add_subparsers(dest="op", required=True)
-    for name in ("doctor", "login", "logout", "status", "markets", "preview", "history"):
+    for name in ("doctor", "login", "logout", "status", "markets", "quote", "history"):
         sub.add_parser(name)
+    sub.add_parser("preview", allow_abbrev=False).add_argument("--quote-id")
     sub.add_parser("catalog", allow_abbrev=False).add_argument("--country", required=True, type=str.upper)
     for name in ("issue", "reconcile"):
         cmd = sub.add_parser(name, allow_abbrev=False)
@@ -311,6 +386,8 @@ def main(args):
             cmd.add_argument("--create-customer", action="store_true")
     for name in ("order-preview", "orders", "order-create", "order-refresh"):
         cmd = sub.add_parser(name, allow_abbrev=False)
+        if name == "order-preview":
+            cmd.add_argument("--quote-id")
         if name in ("order-create", "order-refresh"):
             cmd.add_argument("--id", required=True)
             cmd.add_argument("--english", action="store_true")
@@ -343,6 +420,10 @@ def main(args):
                 store.delete_password(SERVICE, ACCOUNT)
             raise
         return {**{k: info[k] for k in ("name", "status", "skill")}, "draft": info.get("draft") is True}
+    if a.op == "quote":
+        return quote(sid)
+    if a.op == "preview" and a.quote_id is not None:
+        return quoted_offer(sid, a.quote_id)
     if a.op.startswith("order"):
         return orders(a, sid)
     if a.op == "markets":
