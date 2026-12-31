@@ -30,6 +30,7 @@ Agent Skills 合集，支持 Cursor / Claude Code 及所有兼容 [Agent Skills 
 | [skill-vetter](skills/skill-vetter/) | 第三方 skill 安装前的安全审查与风险分级 |
 | [lark-base-replica](skills/lark-base-replica/) | 复刻或迁移当前用户可合法查看但无法直接复制的飞书多维表格到自己的 Base，包含表、字段、视图、支持的普通记录和可见附件。适用于完全复刻、复制、迁移、备份或重建外部多维表格；源表保持只读，写入前必须确认精确目标 Base。 |
 | [tiktok-scraper](skills/tiktok-scraper/) | 从 TikTok 账号主页抓取账号指标、作品列表、互动数据以及视频或图文素材候选。用于 TikTok 账号上新监测和已有内容数据补齐；固定使用 MD-Browser TikTok 的 9225 CDP，不进入作品详情页。 |
+| [shopify-b2b-discount](skills/shopify-b2b-discount/) | 通过飞书本人授权，核对客户邮箱、SKU 和起订量，确认后生成专属折扣码 |
 
 ## 安装
 
@@ -62,7 +63,7 @@ npx skills add https://github.com/csfuwwc/md-skills --skill douyin-scraper
 自动安装到 `~/.cursor/skills/` 和 `~/.claude/skills/` 等目录，支持 [skills.sh](https://skills.sh/csfuwwc/md-skills/video-download) 生态。
 
 可替换 `--skill` 为以下任一值：
-`aihot` `hot-topics` `douyin-scraper` `tikhub-query` `cmm-query` `video-download` `slider-captcha` `wechat-scraper` `weibo-scraper` `xiaohongshu-scraper` `bilibili-creator-finder` `feishu-cli-manager` `imap-smtp-email` `oss-upload` `humanizer` `humanizer-zh` `seedance-prompt` `funcinating-guides` `funcinating-news` `shopify` `skill-publisher` `skill-vetter` `lark-base-replica` `tiktok-scraper`
+`aihot` `hot-topics` `douyin-scraper` `tikhub-query` `cmm-query` `video-download` `slider-captcha` `wechat-scraper` `weibo-scraper` `xiaohongshu-scraper` `bilibili-creator-finder` `feishu-cli-manager` `imap-smtp-email` `oss-upload` `humanizer` `humanizer-zh` `seedance-prompt` `funcinating-guides` `funcinating-news` `shopify` `skill-publisher` `skill-vetter` `lark-base-replica` `tiktok-scraper` `shopify-b2b-discount`
 <!-- skill-names:end -->
 
 ### curl 一键安装
@@ -70,6 +71,24 @@ npx skills add https://github.com/csfuwwc/md-skills --skill douyin-scraper
 ```bash
 curl -fsSL https://raw.githubusercontent.com/csfuwwc/md-skills/main/install.sh | bash -s -- douyin-scraper
 ```
+
+## Shopify B2B 专属折扣（shopify-b2b-discount）
+
+```bash
+npx skills add https://github.com/csfuwwc/md-skills --skill shopify-b2b-discount
+```
+
+在本人电脑安装后，可以对 Agent 说「用 shopify-b2b-discount 检查连接和我的发码权限」。也可在安装后的 Skill 目录运行以下命令。
+
+```bash
+python3 -B scripts/b2b.py doctor
+uv run --no-project --with 'keyring>=25,<26' python -B scripts/b2b.py login
+uv run --no-project --with 'keyring>=25,<26' python -B scripts/b2b.py status
+```
+
+无需公司 VPN。客户端在 8081 端口建立 TLS 1.3 加密连接，验证随包分发的公开证书。请勿关闭校验。登录时由员工本人在本机浏览器完成公司飞书授权。管理员需同时启用 B2B 的「账号状态」和「Skill 权限」，无需开通网页权限。
+
+先核对客户、商品和优惠，再确认发码。新客户还需要单独确认建档。只查本人记录，超时先核实原申请。详见[使用说明](skills/shopify-b2b-discount/SKILL.md)。
 
 ## 蝉妈妈查询（cmm-query）
 
