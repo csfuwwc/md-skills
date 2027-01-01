@@ -221,7 +221,7 @@ def quote(sid):
             or not isinstance(data["email"], str) or not data["email"].strip()
             or not isinstance(data["country"], str) or not re.fullmatch("[A-Z]{2}", data["country"])
             or type(data["free_shipping"]) is not bool
-            or type(data["bps"]) is not int or not 0 <= data["bps"] <= 10000
+            or type(data["bps"]) is not int or not 1 <= data["bps"] <= 10000
             or not isinstance(skus, list) or not 1 <= len(skus) <= 100
             or any(not isinstance(s, str) or len(s) > 100
                    or not re.fullmatch(r"[a-zA-Z0-9_./+-]+(?:\*[1-9][0-9]*)?", s) for s in skus)
@@ -236,10 +236,15 @@ def quote(sid):
     if (any(result.get(k) != v for k, v in data.items())
             or type(result.get("bps")) is not int or type(result.get("free_shipping")) is not bool
             or type(result.get("new_customer")) is not bool or type(result.get("can_draft")) is not bool
-            or (not data["bps"] and not result["can_draft"])
             or [x.get("sku") for x in result["items"]] != skus):
         raise Failure("客户或市场报价不一致，请重新预览。")
-    return {k: result[k] for k in (*data, "id", "items", "new_customer", "can_draft")}
+    out = {k: result[k] for k in (*data, "id", "items", "new_customer", "can_draft")}
+    if "offer_id" in result:
+        check_quote_id(result["offer_id"])
+        if result["new_customer"] or result["offer_id"] == result["id"]:
+            raise Failure("客户和已有专属码不一致，请核实原申请。")
+        out["offer_id"] = result["offer_id"]
+    return out
 
 
 def quoted_offer(sid, ident):
@@ -264,30 +269,18 @@ def quoted_offer(sid, ident):
 def order_input(quoted=False):
     data = read_input()
     invalid = Failure("请按报价顺序逐款填写整端 SKU 和数量，每款限 1 至 99 端。")
-    allowed = {"lines", "mode"}
-    if quoted:
-        data.setdefault("mode", "custom")
-    else:
-        data.setdefault("free_shipping", True)
+    allowed = {"lines", "mode", "offer_id"}
+    data.setdefault("mode", "existing")
+    if data["mode"] != "existing" or not data.get("offer_id"):
+        raise Failure("请先生成或核实本人签发的专属码，再使用其申请 ID 试算付款单。")
+    check_quote_id(data["offer_id"])
+    if not quoted:
         allowed.update({"email", "country", "free_shipping"})
         if (not isinstance(data.get("email"), str) or not data["email"].strip()
                 or not isinstance(data.get("country"), str) or not re.fullmatch("[A-Z]{2}", data["country"])
-                or type(data["free_shipping"]) is not bool):
+                or type(data.get("free_shipping")) is not bool):
             raise invalid
         data["email"] = data["email"].strip().lower()
-    mode = data.get("mode")
-    if mode == "existing":
-        allowed.add("offer_id")
-        check_quote_id(data.get("offer_id"))
-    elif mode in ("custom", "new"):
-        if not quoted:
-            allowed.add("bps")
-            if type(data.get("bps")) is not int or not (0 if mode == "custom" else 1) <= data["bps"] <= 10000:
-                raise invalid
-        if mode == "new":
-            allowed.update({"usage_limit", check_terms(data)})
-    else:
-        raise invalid
     if set(data) != allowed or not isinstance(data["lines"], list) or not 1 <= len(data["lines"]) <= 100:
         raise invalid
     seen = set()
@@ -336,7 +329,7 @@ def orders(a, sid):
             raise Failure("请使用本人预览或记录中的申请 ID。")
         body["id"] = a.id
         if action == "create":
-            body.update(confirm=True, create_customer=a.create_customer)
+            body.update(confirm=True, create_customer=False)
     encode_payload(body)
     try:
         _, result = checked("discounts/draft", body, sid)
@@ -356,7 +349,9 @@ def orders(a, sid):
                 or [x["sku"] for x in items] != [x["sku"] for x in expected["lines"]]
                 or amounts.get("currency") != items[0]["currency"]
                 or len(amounts.get("line_totals", [])) != len(items)
-                or not amounts.get("total") or type(result.get("new_customer")) is not bool):
+                or not amounts.get("total") or result.get("new_customer") is not False
+                or type(result.get("bps")) is not int or not 1 <= result["bps"] <= 10000
+                or type(result.get("free_shipping")) is not bool or result["id"] == expected["offer_id"]):
             raise Failure("试算与请求不符，请重新核对，禁止建单。")
     elif action == "history":
         for item in result["items"]:
@@ -393,7 +388,6 @@ def main(args):
             cmd.add_argument("--english", action="store_true")
         if name == "order-create":
             cmd.add_argument("--confirm", required=True, action="store_true")
-            cmd.add_argument("--create-customer", action="store_true")
     a = parser.parse_args(args)
     if a.op == "doctor":
         status, _ = request("status")
