@@ -30,7 +30,7 @@ Agent Skills 合集，支持 Cursor / Claude Code 及所有兼容 [Agent Skills 
 | [skill-vetter](skills/skill-vetter/) | 第三方 skill 安装前的安全审查与风险分级 |
 | [lark-base-replica](skills/lark-base-replica/) | 复刻或迁移当前用户可合法查看但无法直接复制的飞书多维表格到自己的 Base，包含表、字段、视图、支持的普通记录和可见附件。适用于完全复刻、复制、迁移、备份或重建外部多维表格；源表保持只读，写入前必须确认精确目标 Base。 |
 | [tiktok-scraper](skills/tiktok-scraper/) | 从 TikTok 账号主页抓取账号指标、作品列表、互动数据以及视频或图文素材候选。用于 TikTok 账号上新监测和已有内容数据补齐；固定使用 MD-Browser TikTok 的 9225 CDP，不进入作品详情页。 |
-| [shopify-b2b-discount](skills/shopify-b2b-discount/) | 先核对市场整端报价，再按权限生成专属码或付款链接 |
+| [shopify-b2b-discount](skills/shopify-b2b-discount/) | 核对整端报价，先生成专属码，再按权限获取付款单 |
 
 ## 安装
 
@@ -88,10 +88,10 @@ uv run --no-project --with 'keyring>=25,<26' python -B scripts/b2b.py status
 
 无需公司 VPN。客户端在 8081 端口建立 TLS 1.3 加密连接，验证随包分发的公开证书。请勿关闭校验。登录时由员工本人在本机浏览器完成公司飞书授权。管理员需同时启用 B2B 的「账号状态」和「Skill 权限」，无需开通网页权限。
 
-先用 `markets` 和 `catalog --country JP` 选择可配送市场及整端商品，将 JP 换成实际国家代码。用 `quote` 核对客户邮箱、市场、每端原价与折后价、优惠比例和免运费。报价后，在同一会话中用同一个报价 ID 选择交付方式。
+先用 `markets` 和 `catalog --country JP` 选择可配送市场及整端商品，将 JP 换成实际国家代码。用 `quote` 核对客户邮箱、市场、每端原价与折后价、优惠比例和免运费。报价后先生成或复用本人已发的客户专属码。
 
 - **生成专属码**。用 `preview --quote-id <报价ID>` 补充选中商品的合计起订量、使用次数和有效期（1 个月、3 个月、半年、1 年或自定义 1 至 30 天）。核对后确认发码。
-- **生成付款链接**。须单独启用「建单权限」。用 `order-preview --quote-id <报价ID>` 逐款设置 1 至 99 端，核对试算金额再确认。默认仅本单优惠，不另发码。链接仅复制到本机，不发信或预留库存。
+- **获取付款单**。须单独启用「建单权限」。用 `order-preview --quote-id <报价ID>` 提交已发码的申请 ID 和逐款端数（每款 1 至 99 端）。系统预填商品、价格并应用专属码。核对金额后再确认建单，付款链接仅复制到本机，不发信或预留库存。
 
 新客户需单独确认建档。查询本人发码和草稿记录用 `history` 和 `orders`。详见[统一报价流程](skills/shopify-b2b-discount/SKILL.md#统一报价)。
 

@@ -210,7 +210,7 @@ class ClientTests(TestCase):
 
     @mock.patch.object(b2b, "request")
     def test_order_input_and_receipt(self, req):
-        data = dict(email="test@example.test", mode="custom", bps=2000, country="US",
+        data = dict(email="test@example.test", mode="existing", offer_id="b"*32, country="US", free_shipping=True,
                     lines=[dict(sku="SET*8", quantity=99), dict(sku="SET-B", quantity=1)])
 
         def preview(value):
@@ -221,11 +221,11 @@ class ClientTests(TestCase):
         for qty in (True, 0, 100, 1.5):
             with self.assertRaises(b2b.Failure):
                 preview(dict(data, lines=[dict(sku="SET*8", quantity=qty)]))
-        for extra in ({"quantity": 3}, {"lines": data["lines"] * 2}, {"mode": "existing"}, {"mode": "new"}):
+        for extra in ({"quantity": 3}, {"lines": data["lines"] * 2}, {"mode": "custom"}, {"mode": "new"}, {"offer_id": ""}):
             with self.assertRaises(b2b.Failure):
                 preview({**data, **extra})
         req.assert_not_called()
-        response = dict(data, free_shipping=True, items=[priced("SET*8"), priced("SET-B")],
+        response = dict(data, bps=2000, free_shipping=True, items=[priced("SET*8"), priced("SET-B")],
                         id=self.ident, new_customer=False,
                         amounts=dict(currency="USD", total="12787.2", line_totals=["12659.33", "127.87"]))
         req.return_value = 200, response
@@ -264,7 +264,7 @@ class ClientTests(TestCase):
     def test_quote_is_read_only_and_permission_aware(self, req):
         data = dict(email="buyer@example.invalid", country="US", skus=["SET*8", "SET-B"], bps=2000)
         for extra in ({"quantity": 3}, {"lines": []}, {"days": 7}, {"confirm": True},
-                      {"bps": True}, {"bps": 10001}, {"skus": ["A", "A"]}, {"free_shipping": 0}):
+                      {"bps": True}, {"bps": 0}, {"bps": 10001}, {"skus": ["A", "A"]}, {"free_shipping": 0}):
             with self.assertRaises(b2b.Failure):
                 self.quote_command(["quote"], {**data, **extra})
         req.assert_not_called()
@@ -273,18 +273,24 @@ class ClientTests(TestCase):
         req.return_value = 200, reply
         self.assertEqual(self.quote_command(["quote"], data), reply)
         req.assert_called_once_with("discounts/preview", {"quote": dict(data, free_shipping=True)}, self.sid)
-        for bad in ({"can_draft": "true"}, {"items": [priced("SET-B")]}, {"bps": 5000}, {"free_shipping": False}):
+        matched = dict(reply, offer_id="e"*32, new_customer=False)
+        req.return_value = 200, matched
+        self.assertEqual(self.quote_command(["quote"], data)["offer_id"], "e"*32)
+        for bad in ({"offer_id": "e"*32}, {"offer_id": "x"}, {"can_draft": "true"}, {"items": [priced("SET-B")]}, {"bps": 5000}, {"free_shipping": False}):
             req.return_value = 200, {**reply, **bad}
             with self.assertRaises(b2b.Failure):
                 self.quote_command(["quote"], data)
 
     @mock.patch.object(b2b, "request")
-    def test_shared_quote_branches_and_no_override(self, req):
+    def test_payment_requires_valid_code_and_original_terms(self, req):
         code = ["preview", "--quote-id", self.ident]
         payment = ["order-preview", "--quote-id", self.ident]
         settings = dict(quantity=2, months=6, usage_limit=4)
-        quantities = dict(lines=[dict(sku="A", quantity=1), dict(sku="B", quantity=99)])
+        quantities = dict(offer_id="b"*32, lines=[dict(sku="A", quantity=1), dict(sku="B", quantity=99)])
         for args, data in ((code, dict(settings, bps=999)), (code, dict(settings, days=2)),
+                           (payment, dict(lines=quantities["lines"])),
+                           (payment, dict(quantities, mode="custom")),
+                           (payment, dict(quantities, mode="new")),
                            (payment, dict(quantities, email="other@example.test")),
                            (payment, dict(quantities, free_shipping=False)),
                            (payment, dict(lines=[dict(sku="A", quantity=0)]))):
@@ -296,13 +302,13 @@ class ClientTests(TestCase):
         req.return_value = 200, dict(common, **settings, skus=["A", "B"], combine_shipping=True, tag="B2B")
         self.assertEqual(self.quote_command(code, settings)["usage_limit"], 4)
         req.assert_called_once_with("discounts/preview", dict(settings, quote_id=self.ident), self.sid)
-        result = dict(common, **quantities, mode="custom", free_shipping=True,
+        result = dict(common, **quantities, mode="existing", free_shipping=True,
                       amounts=dict(currency="USD", total="12787.2", line_totals=["127.87", "12659.33"]))
         req.return_value = 200, result
-        self.assertEqual(self.quote_command(payment, quantities)["mode"], "custom")
+        self.assertEqual(self.quote_command(payment, quantities)["mode"], "existing")
         req.assert_called_with("discounts/draft", {"action": "preview", "quote_id": self.ident,
-                                                  "input": dict(quantities, mode="custom")}, self.sid)
-        for bad in ({"quote_id": "f"*32}, {"id": self.ident}, {"lines": []}):
+                                                  "input": dict(quantities, mode="existing")}, self.sid)
+        for bad in ({"quote_id": "f"*32}, {"id": self.ident}, {"lines": []}, {"new_customer": True}, {"bps": 0}, {"offer_id": "e"*32}):
             req.return_value = 200, {**result, **bad}
             with self.assertRaises(b2b.Failure):
                 self.quote_command(payment, quantities)

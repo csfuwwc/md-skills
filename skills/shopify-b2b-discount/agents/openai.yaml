@@ -1,4 +1,4 @@
 interface:
   display_name: "Shopify B2B 客户报价"
-  short_description: "先核对市场整端报价，再按权限生成专属码或付款链接"
-  default_prompt: "使用 $shopify-b2b-discount 先按客户邮箱、国家、SKU、优惠和免运费预览报价，再根据我的权限和交付选择补充发码条件或逐款端数。等我确认最终预览后再执行，付款链接只复制到本机。"
+  short_description: "先核对报价并生成专属码，再按建单权限获取付款单"
+  default_prompt: "用 $shopify-b2b-discount 核对客户、市场、商品和价格，先生成或复用专属码。若我需要付款单，用同一个码和各款端数试算。发码与建单分别等我确认，付款链接只复制到本机。"
